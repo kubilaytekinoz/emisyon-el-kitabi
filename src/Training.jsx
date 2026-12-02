@@ -30,8 +30,23 @@ export const duration=seconds=>{
   return m>=60?Math.floor(m/60)+' sa '+(m%60)+' dk':m+' dk';
 };
 const fileSize=bytes=>bytes>1048576?(bytes/1048576).toFixed(1)+' MB':Math.max(1,Math.round(bytes/1024))+' KB';
-function StatusPill({status,overdue}){
-  return <span className="pill-row"><Pill tone={STATUS[status]?.tone}>{STATUS[status]?.label}</Pill>{overdue&&<Pill tone="red">Gecikti</Pill>}</span>;
+function StatusPill({status,overdue,percent}){
+  const label=status==='in_progress'&&percent!=null?'%'+percent+' okundu':STATUS[status]?.label;
+  return <span className="pill-row"><Pill tone={STATUS[status]?.tone}>{label}</Pill>{overdue&&<Pill tone="red">Gecikti</Pill>}</span>;
+}
+// Bir bölümün ekranda ne kadarının okunduğunu (aşağı kaydırma oranı) bildirir.
+function Track({id,onRatio,children,className='panel padded'}){
+  const ref=useRef(null);
+  useEffect(()=>{
+    const measure=()=>{const el=ref.current;if(!el)return;const r=el.getBoundingClientRect();
+      const ratio=r.height?Math.max(0,Math.min(1,(window.innerHeight-r.top)/r.height)):0;onRatio(id,ratio);};
+    measure();window.addEventListener('scroll',measure,{passive:true});window.addEventListener('resize',measure);
+    const inner=ref.current?.querySelectorAll('.doc-page,.pdf-viewer')||[];
+    const innerMeasure=e=>{const el=e.currentTarget;onRatio(id,el.scrollHeight>el.clientHeight?(el.scrollTop+el.clientHeight)/el.scrollHeight:1);};
+    inner.forEach(el=>el.addEventListener('scroll',innerMeasure,{passive:true}));
+    return ()=>{window.removeEventListener('scroll',measure);window.removeEventListener('resize',measure);inner.forEach(el=>el.removeEventListener('scroll',innerMeasure));};
+  },[id]);
+  return <section ref={ref} className={className}>{children}</section>;
 }
 function Overlay({onClose,children}){
   return <div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>{children}</div>;
@@ -168,6 +183,26 @@ function TrainingView({id,user,notify,onBack}){
   // Kalite/yönetici önizlemesi, kendisine atanmadıkça personel kaydı oluşturmaz.
   const position=useRef(0);
   const track=!!t&&(!manager||t.assigned);
+  // Okuma yüzdesi: her içerik parçasının (metin, video, slayt, belge) okunan oranının ortalaması
+  const fractions=useRef({});const sentPct=useRef(0);const pctRef=useRef(0);
+  const [pct,setPct]=useState(0);
+  const parts=t?[...(t.body.trim()?['text']:[]),...(t.method?['method']:[]),...t.files.filter(f=>['video','pdf','office','audio'].includes(f.kind)).map(f=>f.id),
+    ...(t.files.some(f=>f.kind==='image')?['slides']:[])]:[];
+  const onRatio=useCallback((key,v)=>{
+    if(!(v>(fractions.current[key]||0)))return;
+    fractions.current[key]=v;
+  },[]);
+  useEffect(()=>{if(t)setPct(p=>Math.max(p,t.progress?.completedAt?100:(t.progress?.percent||0)));},[t]);
+  useEffect(()=>{
+    if(!t||!parts.length)return;
+    const calc=setInterval(()=>{
+      const v=Math.round(parts.reduce((n,k)=>n+(fractions.current[k]||0),0)/parts.length*100);
+      setPct(p=>{const next=Math.max(p,v);pctRef.current=next;return next;});
+      if(track&&pctRef.current>=sentPct.current+5){sentPct.current=pctRef.current;
+        api('/trainings/'+id+'/progress',{method:'POST',body:{seconds:0,percent:pctRef.current}}).catch(()=>{});}
+    },1500);
+    return ()=>clearInterval(calc);
+  },[t?.id,parts.join(','),track]);
   useEffect(()=>{
     if(!track)return;
     api('/trainings/'+id+'/progress',{method:'POST',body:{open:true}}).catch(()=>{});
@@ -175,7 +210,7 @@ function TrainingView({id,user,notify,onBack}){
     const tick=()=>{
       const now=Date.now();const seconds=Math.round((now-last)/1000);last=now;
       if(document.visibilityState!=='visible'||seconds<1)return;
-      api('/trainings/'+id+'/progress',{method:'POST',body:{seconds:Math.min(seconds,120),position:position.current}}).catch(()=>{});
+      api('/trainings/'+id+'/progress',{method:'POST',body:{seconds:Math.min(seconds,120),position:position.current,percent:pctRef.current}}).catch(()=>{});
     };
     const timer=setInterval(tick,30000);
     const vis=()=>{if(document.visibilityState==='visible')last=Date.now();else tick();};
@@ -189,7 +224,7 @@ function TrainingView({id,user,notify,onBack}){
   const completed=!!t.progress?.completedAt;
   const videosWatched=videos.every(v=>videoOk[v.id]);
   const complete=async()=>{
-    try{await api('/trainings/'+id+'/progress',{method:'POST',body:{complete:true,seconds:0}});
+    try{await api('/trainings/'+id+'/progress',{method:'POST',body:{complete:true,seconds:0,percent:100}});
       notify('Eğitim tamamlandı olarak kaydedildi.');load();}catch(e){notify(e.message,true);}
   };
   const startExam=async()=>{
@@ -232,21 +267,22 @@ function TrainingView({id,user,notify,onBack}){
       {!t.body.trim()&&!t.files.length&&<Empty icon={FileText} title="İçerik eklenmemiş" detail={manager?'Düzenle butonundan metin veya dosya ekleyin.':'Kalite birimi içerik eklediğinde burada görünecek.'}/>}
       {t.cycle>1&&t.reassignedAt&&!completed&&<div className="retrain-banner"><RotateCcw size={20}/><div><strong>Bu eğitim kalite birimi tarafından tekrar atandı</strong>
         <p>{niceDate(t.reassignedAt)}{t.assignReason&&' · Gerekçe: '+t.assignReason}. Eğitimi baştan tamamlayıp sınava yeniden girmeniz gerekiyor; önceki sonucunuz kayıtlarda saklanır.</p></div></div>}
-      {t.body.trim()&&<section className="panel padded"><RichText text={t.body}/></section>}
-      {t.method&&<MethodContent method={t.method}/>}
+      {t.body.trim()&&<Track id="text" onRatio={onRatio}><RichText text={t.body}/></Track>}
+      {t.method&&<Track id="method" onRatio={onRatio} className="method-track"><MethodContent method={t.method}/></Track>}
       {videos.map(v=><section className="panel media-panel" key={v.id}><div className="media-title"><Video size={17}/> {v.name}{videoOk[v.id]&&<Pill tone="green">İzlendi</Pill>}</div>
-        <VideoPlayer file={v} onProgress={p=>{position.current=Math.max(position.current,p);}} onWatched={()=>setVideoOk(s=>({...s,[v.id]:true}))}/></section>)}
-      {images.length>0&&<section className="panel media-panel"><div className="media-title"><Presentation size={17}/> Slaytlar</div><SlideViewer files={images}/></section>}
+        <VideoPlayer file={v} onRatio={r=>onRatio(v.id,r)} onProgress={p=>{position.current=Math.max(position.current,p);}} onWatched={()=>setVideoOk(s=>({...s,[v.id]:true}))}/></section>)}
+      {images.length>0&&<section className="panel media-panel"><div className="media-title"><Presentation size={17}/> Slaytlar</div><SlideViewer files={images} onRatio={r=>onRatio('slides',r)}/></section>}
       {t.files.filter(f=>f.kind==='pdf').map(f=><section className="panel media-panel" key={f.id}>
         <div className="media-title"><Presentation size={17}/> {f.name}<a className="text-button" href={fileUrl(f)} target="_blank" rel="noreferrer">Tam ekran <ExternalLink size={13}/></a></div>
         <Pdf url={fileUrl(f)} title={f.name}/></section>)}
-      {t.files.filter(f=>f.kind==='office').map(f=><OfficeViewer key={f.id} file={f} trainingId={t.id} manager={manager} notify={notify} onChanged={load}/>)}
+      {t.files.filter(f=>f.kind==='office').map(f=><Track key={f.id} id={f.id} onRatio={onRatio} className="method-track"><OfficeViewer file={f} trainingId={t.id} manager={manager} notify={notify} onChanged={load}/></Track>)}
       {t.files.filter(f=>f.kind==='audio').map(f=><section className="panel media-panel" key={f.id}><div className="media-title">{f.name}</div><audio controls src={fileUrl(f)} className="audio-player"/></section>)}
       {t.files.some(f=>f.kind==='download')&&<section className="panel padded"><h3 className="small-title">Ek dosyalar</h3>
         {t.files.filter(f=>f.kind==='download').map(f=><a key={f.id} className="download-row" href={fileUrl(f)}><Download size={16}/><span>{f.name}</span><small>{fileSize(f.size)}</small></a>)}</section>}
     </div>
     <aside className="detail-side">
       <div className="aside-panel progress-aside"><div className="aside-heading"><CheckCircle2 size={20}/><h3>İlerleme</h3></div>
+        {track&&<div className="read-meter"><div><small>Okunan</small><strong>%{completed?100:pct}</strong></div><div className="tiny-progress"><i style={{width:(completed?100:pct)+'%'}}/></div></div>}
         <div className="mini-stats"><div><small>Görüntüleme</small><strong>{t.progress?.viewCount||1}</strong></div><div><small>Süre</small><strong>{duration(t.progress?.secondsSpent)}</strong></div></div>
         {!track?<p className="hint-text">Önizleme modu: bu eğitim size atanmadığı için ilerlemeniz kaydedilmez. Personelin durumunu "Katılım durumu" sekmesinde görebilirsiniz.</p>:completed?<p className="ok-text"><CheckCircle2 size={15}/> {niceDateTime(t.progress.completedAt)} tarihinde tamamlandı.</p>:<>
           {videos.length>0&&!videosWatched&&<p className="hint-text">Tamamlamak için videoları sonuna kadar izleyin.</p>}
@@ -269,20 +305,23 @@ function TrainingView({id,user,notify,onBack}){
   </div>;
 }
 // İleri sarma ile atlanan kısımlar "izlendi" sayılmaz.
-function VideoPlayer({file,onProgress,onWatched}){
+function VideoPlayer({file,onProgress,onWatched,onRatio}){
   const last=useRef(0);const watched=useRef(0);const done=useRef(false);
   const update=e=>{
     const v=e.currentTarget;
     if(v.currentTime-last.current<2.5&&v.currentTime>last.current)watched.current+=v.currentTime-last.current;
     last.current=v.currentTime;
     onProgress(v.currentTime);
+    if(v.duration)onRatio?.(Math.min(1,watched.current/v.duration/0.9));
     if(!done.current&&v.duration&&watched.current>=v.duration*0.9){done.current=true;onWatched();}
   };
   return <video className="video-player" controls preload="metadata" src={fileUrl(file)} onTimeUpdate={update}
     onSeeking={e=>{last.current=e.currentTarget.currentTime;}} controlsList="nodownload"/>;
 }
-function SlideViewer({files}){
+function SlideViewer({files,onRatio}){
   const [i,setI]=useState(0);
+  const seen=useRef(new Set());
+  useEffect(()=>{seen.current.add(i);onRatio?.(seen.current.size/files.length);},[i,files.length]);
   useEffect(()=>{
     const key=e=>{if(e.key==='ArrowRight')setI(x=>Math.min(files.length-1,x+1));if(e.key==='ArrowLeft')setI(x=>Math.max(0,x-1));};
     window.addEventListener('keydown',key);return ()=>window.removeEventListener('keydown',key);
@@ -585,7 +624,7 @@ function TrainingReport({id,notify}){
       {label:'',render:r=><input type="checkbox" className="row-check" aria-label={r.fullName+' seç'} checked={picked.has(r.userId)} onChange={()=>toggle(r.userId)}/>},
       {label:'Personel',render:r=><><strong>{r.fullName}</strong><small className="cell-sub">{[r.employeeNo,r.units.join(', ')].filter(Boolean).join(' · ')}{r.cycle>1&&' · '+r.cycle+'. atama'}</small></>},
       {label:'Kaynak',render:r=>!r.assigned?'—':r.source==='all'?<Pill>Herkes</Pill>:r.source.startsWith('unit:')?<Pill tone="blue">Birim</Pill>:<Pill tone="neutral">Kişisel</Pill>},
-      {label:'Durum',render:r=><StatusPill status={r.status} overdue={r.overdue}/>},
+      {label:'Durum',render:r=><StatusPill status={r.status} overdue={r.overdue} percent={r.percent}/>},
       {label:'Son tarih',render:r=>niceDate(r.dueDate)},
       {label:'Görüntüleme',render:r=>r.viewCount},
       {label:'Süre',render:r=>duration(r.secondsSpent)},
@@ -596,11 +635,17 @@ function TrainingReport({id,notify}){
   </section>;
 }
 export function ReportsPage({notify,initialSelected}){
+  const [view,setView]=useState('people');
   const [list,setList]=useState(null);
   const [q,setQ]=useState('');const [dept,setDept]=useState('');
   const [selected,setSelected]=useState(initialSelected||null);
   useEffect(()=>{api('/reports/employees').then(r=>setList(r.employees)).catch(e=>notify(e.message,true));},[]);
   if(selected)return <EmployeeReport id={selected} notify={notify} onBack={()=>setSelected(null)}/>;
+  const tabs=<div className="segmented report-tabs"><button className={view==='people'?'active':''} onClick={()=>setView('people')}><Users size={14}/> Personel bazında</button>
+    <button className={view==='training'?'active':''} onClick={()=>setView('training')}><GraduationCap size={14}/> Eğitim bazında</button></div>;
+  if(view==='training')return <>
+    <SectionHeading kicker="KALİTE · TAKİP" title="Eğitim Raporları" description="Bir eğitim seçin: kim hiç açmadı, kim ne kadar okudu, kim sınavda kaldı."/>
+    {tabs}<TrainingStatusView notify={notify} onOpenEmployee={setSelected}/></>;
   const people=(list||[]).filter(u=>u.active&&u.role!=='admin');
   const depts=[...new Map(people.flatMap(u=>u.units||[]).map(u=>[u.id,u])).values()].sort((a,b)=>a.name.localeCompare(b.name,'tr'));
   const shown=people.filter(u=>(!dept||(dept==='none'?!(u.units||[]).length:(u.units||[]).some(x=>x.id===dept)))&&(u.fullName+' '+u.username+' '+u.employeeNo+' '+(u.units||[]).map(x=>x.name).join(' ')).toLocaleLowerCase('tr-TR').includes(q.toLocaleLowerCase('tr-TR')));
@@ -610,6 +655,7 @@ export function ReportsPage({notify,initialSelected}){
   return <>
     <SectionHeading kicker="KALİTE · PERSONEL YETKİNLİĞİ" title="Eğitim Raporları" description="Personelin eğitim durumu, izleme süreleri ve sınav sonuçları."
       action={<a className="btn btn-outline" href={base+'/reports/export.csv'}><Download size={16}/> Excel (CSV) indir</a>}/>
+    {tabs}
     <div className="stats-grid four">
       <div className="stat-card"><div className="stat-icon blue"><Users size={21}/></div><span>Personel</span><strong>{people.length}</strong><small>Aktif hesap</small></div>
       <div className="stat-card"><div className="stat-icon green"><CheckCircle2 size={21}/></div><span>Tamamlanma</span><strong>{totalAssigned?Math.round(sum('completed')/Math.max(1,sum('completed')+sum('inProgress')+sum('notStarted'))*100)+'%':'—'}</strong><small>{sum('completed')} tamamlanan eğitim</small></div>
@@ -650,7 +696,7 @@ function EmployeeReport({id,notify,onBack}){
     <section className="panel stack-gap"><div className="panel-header"><div><span className="eyebrow">EĞİTİMLER</span><h2>Atanan ve görüntülenen eğitimler</h2></div></div>
       <ReportTable rows={data.trainings} empty="Bu personele atanmış eğitim yok." columns={[
         {label:'Eğitim',render:r=><><strong>{r.title}</strong><small className="cell-sub">{r.category}{!r.assigned&&' · atanmamış, kendisi açtı'}{r.cycle>1&&' · '+r.cycle+'. atama'}{r.cycle>1&&r.assignReason&&' — '+r.assignReason}</small></>},
-        {label:'Durum',render:r=><StatusPill status={r.status} overdue={r.overdue}/>},
+        {label:'Durum',render:r=><StatusPill status={r.status} overdue={r.overdue} percent={r.percent}/>},
         {label:'Son tarih',render:r=>niceDate(r.dueDate)},
         {label:'Görüntüleme',render:r=>r.viewCount},
         {label:'Süre',render:r=>duration(r.secondsSpent)},
@@ -784,4 +830,65 @@ export function RequireMethodModal({method,notify,onClose,onDone}){
     <div className="form-actions"><span className="hint-text">{sel.size} kişi seçili</span><button className="btn btn-outline" onClick={onClose}>Vazgeç</button>
       <button className="btn btn-primary" disabled={busy||!sel.size} onClick={save}><ShieldCheck size={15}/> Zorunlu kıl</button></div>
   </div></Overlay>;
+}
+
+// ---------------- Eğitim bazında takip ----------------
+export function rowState(r){
+  if(r.status==='completed')return {g:'done',label:r.hasExam&&r.bestScore!=null?'Tamamladı · '+r.bestScore+' puan':'Tamamladı',tone:'green'};
+  if(r.status==='exam_pending')return r.attemptCount?{g:'exam',label:'Sınavı kaldı · '+r.bestScore,tone:'red'}:{g:'exam',label:'Sınav bekliyor',tone:'blue'};
+  if(r.status==='in_progress')return {g:'progress',label:'%'+(r.percent||0)+' okundu',tone:'amber'};
+  return {g:'none',label:'Açmadı',tone:'neutral'};
+}
+const GROUPS=[['all','Tümü'],['none','Açmadı'],['progress','Okuyor'],['exam','Sınav aşamasında'],['done','Tamamladı']];
+function TrainingStatusView({notify,onOpenEmployee}){
+  const [trainings,setTrainings]=useState(null);
+  const [tid,setTid]=useState('');
+  const [data,setData]=useState(null);
+  const [g,setG]=useState('all');const [unit,setUnit]=useState('');const [q,setQ]=useState('');
+  const [picked,setPicked]=useState(new Set());const [retrain,setRetrain]=useState(null);
+  useEffect(()=>{api('/trainings').then(r=>{const list=r.trainings.filter(t=>t.publishStatus==='published');setTrainings(list);
+    setTid(list.find(t=>t.assignedCount)?.id||list[0]?.id||'');}).catch(e=>notify(e.message,true));},[]);
+  const load=()=>tid&&api('/reports/trainings/'+tid).then(d=>setData(d)).catch(e=>notify(e.message,true));
+  useEffect(()=>{setData(null);setPicked(new Set());load();},[tid]);
+  const rows=(data?.rows||[]).filter(r=>r.assigned).map(r=>({...r,st:rowState(r)}));
+  const units=[...new Set(rows.flatMap(r=>r.units))].sort((a,b)=>a.localeCompare(b,'tr'));
+  const base1=rows.filter(r=>(!unit||r.units.includes(unit))&&(r.fullName+' '+r.employeeNo).toLocaleLowerCase('tr-TR').includes(q.toLocaleLowerCase('tr-TR')));
+  const count=k=>k==='all'?base1.length:base1.filter(r=>r.st.g===k).length;
+  const shown=base1.filter(r=>g==='all'||r.st.g===g);
+  const toggle=id=>setPicked(p=>{const n=new Set(p);n.has(id)?n.delete(id):n.add(id);return n;});
+  const exportCsv=()=>{
+    const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+    const lines=[['Sicil No','Ad Soyad','Birimler','Durum','Okunan %','Son tarih','Gecikti','Son erişim'].map(cell).join(';'),
+      ...shown.map(r=>[r.employeeNo,r.fullName,r.units.join(', '),r.st.label,r.status==='completed'?100:(r.percent??0),r.dueDate||'',r.overdue?'Evet':'',r.lastViewedAt?niceDateTime(r.lastViewedAt):''].map(cell).join(';'))];
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv'}));
+    a.download=(data?.training.title||'egitim')+'-durum.csv';a.click();
+  };
+  const sel=trainings?.find(t=>t.id===tid);
+  return <>
+    <div className="status-toolbar panel">
+      <label className="field-label grow">Eğitim<select id="status-training" value={tid} onChange={e=>{setTid(e.target.value);setG('all');}}>
+        {(trainings||[]).map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
+      <label className="field-label">Birim<select id="status-unit" value={unit} onChange={e=>setUnit(e.target.value)}><option value="">Tüm birimler</option>{units.map(u=><option key={u}>{u}</option>)}</select></label>
+      <label className="field-label">Kişi ara<input id="status-q" value={q} onChange={e=>setQ(e.target.value)} placeholder="Ad veya sicil no"/></label>
+    </div>
+    {!data?<div className="spinner center-spinner"/>:<>
+      <div className="status-summary">
+        <div className="status-bar" aria-hidden="true">{GROUPS.slice(1).map(([k])=>{const n=count(k);return n?<i key={k} className={'seg-'+k} style={{flexGrow:n}}/>:null;})}</div>
+        <div className="status-chips">{GROUPS.map(([k,l])=><button key={k} className={'status-chip chip-'+k+(g===k?' on':'')} onClick={()=>setG(k)}><b>{count(k)}</b> {l}</button>)}</div>
+      </div>
+      <section className="panel">
+        <div className="panel-header"><div><span className="eyebrow">{sel?.hasExam?'SINAVLI EĞİTİM':'EĞİTİM'}</span><h2>{data.training.title}</h2></div>
+          <div className="row-gap">{picked.size>0&&<button className="btn btn-primary btn-small" onClick={()=>setRetrain(rows.filter(r=>picked.has(r.userId)).map(r=>({id:r.userId,fullName:r.fullName})))}><RotateCcw size={14}/> Seçilenlere tekrar ata ({picked.size})</button>}
+            <button className="btn btn-outline btn-small" onClick={exportCsv}><Download size={14}/> Excel</button>
+            <button className="btn btn-outline btn-small" onClick={()=>window.print()}><FileText size={14}/> Yazdır</button></div></div>
+        {shown.length?<ul className="status-list">{shown.map(r=>{const p=r.status==='completed'?100:(r.percent||0);return <li key={r.userId} className={'st-'+r.st.g}>
+          <input type="checkbox" className="row-check" aria-label={r.fullName+' seç'} checked={picked.has(r.userId)} onChange={()=>toggle(r.userId)}/>
+          <button className="status-person" onClick={()=>onOpenEmployee(r.userId)}><strong>{r.fullName}</strong><small>{[r.employeeNo,r.units.join(', ')].filter(Boolean).join(' · ')}</small></button>
+          <div className="status-progress"><div className="tiny-progress"><i style={{width:p+'%'}}/></div><span>%{p}</span></div>
+          <span className="status-state"><Pill tone={r.st.tone}>{r.st.label}</Pill>{r.overdue&&<Pill tone="red">Gecikti</Pill>}</span>
+          <span className="status-meta">{r.lastViewedAt?'Son: '+niceDate(r.lastViewedAt):'Hiç açılmadı'}<small>{r.dueDate?'Son tarih '+niceDate(r.dueDate):'Son tarih yok'}</small></span>
+        </li>;})}</ul>:<p className="muted table-empty">Bu filtrede kimse yok.</p>}
+      </section></>}
+    {retrain&&<RetrainModal training={data.training} users={retrain} notify={notify} onClose={()=>setRetrain(null)} onDone={()=>{setRetrain(null);setPicked(new Set());load();}}/>}
+  </>;
 }

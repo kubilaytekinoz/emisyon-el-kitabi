@@ -4,13 +4,14 @@ import {
   ChevronRight,ClipboardCheck,Clock3,FileText,FlaskConical,Gauge,
   LayoutDashboard,LockKeyhole,LogOut,Menu,Plus,Save,Search,Settings2,
   ShieldCheck,SlidersHorizontal,Sparkles,TriangleAlert,UserPlus,Users,
-  Wind,X,GraduationCap,BarChart3,Building2,Moon,Sun
+  Wind,X,GraduationCap,BarChart3,Building2,Moon,Sun,History
 } from 'lucide-react';
 import { api } from './api.js';
 import { niceDate, roleLabel, Pill, SectionHeading, Empty } from './ui.jsx';
 import { TrainingsPage, ReportsPage, RequireMethodModal } from './Training.jsx';
 import { QualityDashboard, EmployeeHome } from './Portal.jsx';
 import { UnitsPage, UnitPicker, UnitChips } from './Units.jsx';
+import { AuditPage } from './Audit.jsx';
 import logo from './assets/egetest-logo.jpg';
 import { setTheme } from './theme.js';
 
@@ -21,6 +22,7 @@ const pages=[
   {id:'methods',label:'Metot Kütüphanesi',icon:BookOpen,section:'KALİTE VE SAHA'},
   {id:'sessions',label:'Saha Kayıtları',icon:ClipboardCheck,section:'KALİTE VE SAHA'},
   {id:'units',label:'Birimler',icon:Building2,manage:true,section:'YÖNETİM'},
+  {id:'audit',label:'İşlem Kayıtları',icon:History,manage:true,section:'YÖNETİM'},
   {id:'users',label:'Kullanıcı Yönetimi',icon:Users,admin:true,section:'YÖNETİM'}
 ];
 const isManager=user=>user?.role==='admin'||user?.role==='quality';
@@ -376,6 +378,7 @@ export default function App(){
       {page==='trainings'&&<TrainingsPage key={jump.key} user={user} notify={notify} initialSelected={jump.training} initialCreate={jump.create}/>}
       {page==='reports'&&manager&&<ReportsPage key={jump.key} notify={notify} initialSelected={jump.employee}/>}
       {page==='units'&&manager&&<UnitsPage key={jump.key} notify={notify} onOpenTraining={id=>nav('trainings',{training:id})} onOpenEmployee={id=>nav('reports',{employee:id})}/>}
+      {page==='audit'&&manager&&<AuditPage key={jump.key} notify={notify} onOpenEmployee={id=>nav('reports',{employee:id})}/>}
       {page==='users'&&user.role==='admin'&&<UsersPage users={users} currentUser={user} onAdd={reload} onUpdate={reload} notify={notify}/>}
       <footer className="footer">© {new Date().getFullYear()} EgeTest <span>·</span> Kalite ve Eğitim Portalı <span className="footer-right">v1.0</span></footer>
     </main></div>

@@ -96,9 +96,9 @@ const AS=(trainingId,userId,due,at,extra={})=>assignments.push({trainingId,userI
 staff.forEach(u=>AS('t-kkd',u,10,-12));
 staff.forEach(u=>AS('t-17025',u,20,-9));
 ['u-mehmet','u-ali','u-burak'].forEach(u=>AS('t-baca',u,-3,-20));
-const P=(userId,trainingId,views,minutes,first,last,done)=>progress.push({userId,trainingId,viewCount:views,secondsSpent:minutes*60,
-  videoPosition:0,firstViewedAt:iso(first),lastViewedAt:iso(last),completedAt:done===null?null:iso(done)});
-P('u-zeynep','t-kkd',3,26,-11,-8,-8);P('u-ali','t-kkd',2,19,-10,-7,-7);P('u-elif','t-kkd',1,6,-4,-4,null);P('u-burak','t-kkd',4,31,-11,-6,-6);
+const P=(userId,trainingId,views,minutes,first,last,done,percent=35)=>progress.push({userId,trainingId,viewCount:views,secondsSpent:minutes*60,
+  videoPosition:0,firstViewedAt:iso(first),lastViewedAt:iso(last),completedAt:done===null?null:iso(done),percent:done===null?percent:100});
+P('u-zeynep','t-kkd',3,26,-11,-8,-8);P('u-ali','t-kkd',2,19,-10,-7,-7);P('u-elif','t-kkd',1,6,-4,-4,null,45);P('u-burak','t-kkd',4,31,-11,-6,-6);
 P('u-zeynep','t-17025',2,22,-8,-5,-5);P('u-elif','t-17025',1,14,-6,-6,-6);P('u-ali','t-17025',1,4,-2,-2,null);
 P('u-mehmet','t-baca',2,11,-15,-14,-14);P('u-ali','t-baca',1,3,-5,-5,null);
 P('u-zeynep','t-yangin',1,4,-30,-30,-30);P('u-mehmet','t-yangin',1,3,-25,-25,-25);
@@ -208,20 +208,54 @@ function reportRows(filter){
       units:unitsOf(u.id).map(x=>x.name),source:a?.source||'',
       trainingId:t.id,title:t.title,category:t.category,assigned:!!a,dueDate:a?.dueDate||null,viewCount:p?.viewCount||0,
       secondsSpent:p?.secondsSpent||0,firstViewedAt:p?.firstViewedAt||null,lastViewedAt:p?.lastViewedAt||null,
-      completedAt:p?.completedAt||null,hasExam:!!s.e,attemptCount:s.sub.length,bestScore:s.best,
+      completedAt:p?.completedAt||null,percent:p?(p.completedAt?100:Math.round(p.percent||0)):null,hasExam:!!s.e,attemptCount:s.sub.length,bestScore:s.best,
       examPassed:s.e?s.passed:null,lastExamAt:s.sub[0]?.submittedAt||null,status:s.status,overdue:s.overdue,
       cycle:a?.cycle||null,assignReason:a?.reason||'',methodId:t.methodId||null});
   }
   return rows.sort((a,b)=>a.fullName.localeCompare(b.fullName,'tr')||a.title.localeCompare(b.title,'tr'));
 }
 
+// ---------------- İşlem kayıtları (yalnızca ekleme; silme/değiştirme yok) ----------------
+const ua=navigator.userAgent;
+const myDevice=(/Mobi|Android|iPhone/i.test(ua)?'Telefon':'Bilgisayar')+' · '+(/Edg\//.test(ua)?'Edge':/Chrome\//.test(ua)?'Chrome':/Firefox\//.test(ua)?'Firefox':/Safari\//.test(ua)?'Safari':'Tarayıcı');
+const ipOf=id=>'10.0.1.'+(20+[...String(id||'x')].reduce((n,c)=>n+c.charCodeAt(0),0)%200);
+const audit=[];const lastSeen={};
+function log(action,{userId=currentId,detail='',at=new Date().toISOString(),ip,device}={}){
+  audit.push({id:uid(),at,userId,action,detail,ip:ip||ipOf(userId),device:device||myDevice});
+}
+const titleOf=id=>trainings.find(t=>t.id===id)?.title||'';
+const nameOf=id=>users.find(u=>u.id===id)?.fullName||'';
+const unitName=id=>units.find(u=>u.id===id)?.name||'';
+const AUDIT={
+  'POST /exams/:id/attempts':(b,p)=>['exam.start',titleOf(exams.find(e=>e.id===p.id)?.trainingId)],
+  'POST /attempts/:id/submit':(b,p,r)=>['exam.submit',titleOf(exams.find(e=>e.id===attempts.find(a=>a.id===p.id)?.examId)?.trainingId)+' · '+r.attempt.score+' puan · '+(r.attempt.passed?'geçti':'kaldı')],
+  'POST /trainings/:id/assign':(b,p)=>[b.restart?'training.reassign':'training.assign',titleOf(p.id)+' → '+b.userIds.map(nameOf).join(', ')+(b.reason?' · '+b.reason:'')],
+  'PUT /trainings/:id/assignments':(b,p)=>['training.assign',titleOf(p.id)+' → '+b.assignments.length+' kişi'],
+  'POST /trainings/:id/targets':(b,p)=>['training.target',titleOf(p.id)+' → '+[b.all&&'Herkes',...(b.unitIds||[]).map(unitName)].filter(Boolean).join(', ')],
+  'DELETE /trainings/:id/targets/:tid':(b,p)=>['training.target.delete',titleOf(p.id)],
+  'POST /methods/:id/require':(b,p)=>['method.require',p.id+' → '+b.userIds.map(nameOf).join(', ')],
+  'POST /trainings':(b)=>['training.create',b.title],
+  'PUT /trainings/:id':(b)=>['training.update',b.title+' · '+({draft:'taslak',published:'yayında',archived:'arşiv'}[b.status]||'')],
+  'PUT /trainings/:id/exam':(b,p)=>['exam.save',titleOf(p.id)+' · '+b.questions.length+' soru'],
+  'DELETE /trainings/:id/files/:fid':(b,p)=>['file.delete',titleOf(p.id)],
+  'POST /users':(b)=>['user.create',b.fullName+' (@'+b.username+')'],
+  'PATCH /users/:id':(b,p)=>['user.update',nameOf(p.id)+(b.password?' · şifre değişti':'')+(b.active===false?' · hesap kapatıldı':b.active===true?' · hesap açıldı':'')],
+  'POST /units':(b)=>['unit.create',b.name],
+  'PATCH /units/:id':(b)=>['unit.update',b.name],
+  'DELETE /units/:id':(b,p)=>['unit.delete',''],
+  'PUT /units/:id/members':(b,p)=>['unit.members',unitName(p.id)+' · '+b.userIds.length+' üye'],
+  'POST /methods':(b)=>['method.create',b.id+' · '+b.title],
+  'PUT /methods/:id':(b,p)=>['method.update',p.id]
+};
+
 // ---------------- Uç noktalar ----------------
 const routes=[
   ['POST','/login',(b)=>{
     const u=users.find(x=>x.username===String(b?.username||'').trim().toLowerCase());
-    if(!u||!u.active||!b?.password)fail(401,'Kullanıcı adı veya şifre hatalı. (Demo: listedeki bir kullanıcı adı ve herhangi bir şifre)');
-    currentId=u.id;return {user:withUnits(u)};}],
-  ['POST','/logout',()=>{currentId=null;history.replaceState(null,'',location.pathname);return {ok:true};}],
+    if(!u||!u.active||!b?.password){log('login.failed',{userId:u?.id||null,detail:'Kullanıcı adı: '+String(b?.username||'').slice(0,40)});
+      fail(401,'Kullanıcı adı veya şifre hatalı. (Demo: listedeki bir kullanıcı adı ve herhangi bir şifre)');}
+    currentId=u.id;log('login',{userId:u.id});return {user:withUnits(u)};}],
+  ['POST','/logout',()=>{if(currentId)log('logout');delete lastSeen[currentId];currentId=null;history.replaceState(null,'',location.pathname);return {ok:true};}],
   ['GET','/me',()=>({user:withUnits(need())})],
   ['GET','/overview',()=>{const u=need();
     const open=trainings.filter(t=>t.status==='published'&&(t.audience==='all'||assigned(t.id,u.id))&&!prog(u.id,t.id)?.completedAt).length;
@@ -348,8 +382,10 @@ const routes=[
   ['POST','/trainings/:id/files/:fid/preview',()=>fail(422,'Demo sürümünde belge dönüştürme yapılmaz.')],
   ['POST','/trainings/:id/progress',(b,p)=>{const u=need();const t=trainings.find(x=>x.id===p.id);
     if(!canView(u,t))fail(404,'Eğitim bulunamadı.');const ts=new Date().toISOString();
-    let r=prog(u.id,t.id);if(!r){r={userId:u.id,trainingId:t.id,viewCount:0,secondsSpent:0,videoPosition:0,firstViewedAt:ts,lastViewedAt:ts,completedAt:null};progress.push(r);}
-    if(b.open)r.viewCount++;r.secondsSpent+=Math.max(0,Math.min(120,Math.round(Number(b.seconds)||0)));
+    let r=prog(u.id,t.id);if(!r){r={userId:u.id,trainingId:t.id,viewCount:0,secondsSpent:0,videoPosition:0,firstViewedAt:ts,lastViewedAt:ts,completedAt:null,percent:0};progress.push(r);}
+    if(b.open){r.viewCount++;log('training.view',{detail:t.title});}
+    if(b.complete===true&&!r.completedAt)log('training.complete',{detail:t.title});
+    r.percent=Math.max(r.percent||0,Math.min(100,Math.round(Number(b.percent)||0)));if(b.complete===true)r.percent=100;r.secondsSpent+=Math.max(0,Math.min(120,Math.round(Number(b.seconds)||0)));
     r.videoPosition=Math.max(r.videoPosition,Number(b.position)||0);r.lastViewedAt=ts;if(b.complete===true&&!r.completedAt)r.completedAt=ts;
     return {progress:{...r}};}],
   ['PUT','/trainings/:id/exam',(b,p)=>{needManager();
@@ -472,13 +508,39 @@ function dashboard(){
   return out;
 }
 routes.push(['GET','/dashboard',()=>dashboard()]);
+routes.push(['GET','/audit',(b,p)=>{needManager();return {events:audit.slice().sort((a,b)=>b.at.localeCompare(a.at)).map(e=>{const u=users.find(x=>x.id===e.userId);
+  return {...e,fullName:u?.fullName||null,username:u?.username||null,role:u?.role||null};})};}]);
+routes.push(['GET','/audit/online',()=>{needManager();const limit=Date.now()-15*60000;
+  return {online:Object.entries(lastSeen).filter(([,at])=>Date.parse(at)>=limit).map(([id,at])=>{const u=users.find(x=>x.id===id);
+    const lastLogin=audit.filter(e=>e.userId===id&&e.action==='login').sort((a,b)=>b.at.localeCompare(a.at))[0];
+    return {userId:id,fullName:u.fullName,role:u.role,lastSeen:at,since:lastLogin?.at||at,ip:lastLogin?.ip||ipOf(id),device:lastLogin?.device||myDevice};})
+    .sort((a,b)=>b.lastSeen.localeCompare(a.lastSeen))};}]);
+// Örnek geçmiş kayıtlar: verilerden türetilir (girişler, okumalar, sınavlar, atamalar).
+{
+  const dev={'u-mehmet':'Telefon · Chrome','u-ali':'Telefon · Safari','u-burak':'Telefon · Chrome','u-zeynep':'Bilgisayar · Chrome','u-elif':'Bilgisayar · Edge',
+    'u-kalite':'Bilgisayar · Chrome','u-admin':'Bilgisayar · Firefox','u-selin':'Bilgisayar · Chrome','u-can':'Telefon · Chrome'};
+  const at=(d,m=0)=>new Date(Date.parse(d)+m*60000).toISOString();
+  const seed=(action,userId,when,detail='')=>log(action,{userId,at:when,detail,device:dev[userId]});
+  for(const p of progress){seed('login',p.userId,at(p.firstViewedAt,-3));seed('training.view',p.userId,p.firstViewedAt,titleOf(p.trainingId));
+    if(p.completedAt)seed('training.complete',p.userId,p.completedAt,titleOf(p.trainingId));seed('logout',p.userId,at(p.lastViewedAt,9));}
+  for(const a of attempts){const t=titleOf(exams.find(e=>e.id===a.examId).trainingId);seed('exam.start',a.userId,a.startedAt,t);
+    seed('exam.submit',a.userId,a.submittedAt,t+' · '+a.score+' puan · '+(a.passed?'geçti':'kaldı'));}
+  for(const a of assignments)if(Date.parse(a.assignedAt)<Date.now()-60000)seed(a.cycle>1?'training.reassign':'training.assign','u-kalite',a.assignedAt,titleOf(a.trainingId)+' → '+nameOf(a.userId)+(a.reason?' · '+a.reason:''));
+  seed('login','u-kalite',at(new Date().toISOString(),-95));
+  seed('login.failed','u-zeynep',at(new Date().toISOString(),-180),'Kullanıcı adı: zeynep.kaya');
+  log('login.failed',{userId:null,at:at(new Date().toISOString(),-178),detail:'Kullanıcı adı: zkaya',device:'Bilgisayar · Chrome',ip:'85.105.44.12'});
+  seed('login','u-zeynep',at(new Date().toISOString(),-176));
+  seed('login','u-mehmet',at(new Date().toISOString(),-25));
+  lastSeen['u-mehmet']=at(new Date().toISOString(),-4);lastSeen['u-zeynep']=at(new Date().toISOString(),-11);
+  seed('report.export','u-kalite',at(new Date().toISOString(),-60),'Eğitim raporu (CSV)');
+}
 applyTargets(); // yeni personele (Selin, Can) kuralları uygula
 function match(method,url){
   const path=url.split('?')[0];
   for(const [m,pattern,handler] of routes){
     if(m!==method)continue;
     const keys=[];const re=new RegExp('^'+pattern.replace(/:(\w+)/g,(_,k)=>{keys.push(k);return '([^/]+)';})+'$');
-    const hit=path.match(re);if(hit)return {handler,params:Object.fromEntries(keys.map((k,i)=>[k,decodeURIComponent(hit[i+1])]))};
+    const hit=path.match(re);if(hit)return {pattern,handler,params:Object.fromEntries(keys.map((k,i)=>[k,decodeURIComponent(hit[i+1])]))};
   }
   return null;
 }
@@ -491,7 +553,13 @@ export async function api(url,options={}){
   const route=match(method,url);
   if(!route)fail(404,'Demo: '+method+' '+url+' desteklenmiyor.');
   const active=currentId;currentId=caller;
-  try{return clone(route.handler(body||{},route.params));}
+  try{
+    if(caller)lastSeen[caller]=new Date().toISOString();
+    const result=route.handler(body||{},route.params);
+    const rule=AUDIT[method+' '+route.pattern];
+    if(rule){const r=rule(body||{},route.params,result);if(r)log(r[0],{detail:r[1]});}
+    return clone(result);
+  }
   finally{if(currentId===caller)currentId=active;}
 }
 
@@ -521,7 +589,7 @@ window.XMLHttpRequest=function(){
         setTimeout(()=>{
           if(!kind){this.status=400;this.responseText=JSON.stringify({error:'Desteklenmeyen dosya türü.'});}
           else{const f={id:uid(),name,kind,size:file.size,url:URL.createObjectURL(file),preview:kind==='office'&&/\.docx$/i.test(name)?'html':null};
-            t.files.push(f);t.updatedAt=new Date().toISOString();this.status=201;this.responseText=JSON.stringify({file:fileOut(f)});}
+            t.files.push(f);t.updatedAt=new Date().toISOString();log('file.add',{detail:t.title+' · '+name});this.status=201;this.responseText=JSON.stringify({file:fileOut(f)});}
           this.onload?.();},kind==='office'?900:200);};
       setTimeout(step,100);
     }};
@@ -532,8 +600,9 @@ window.confirm=()=>true;
 window.print=()=>{};
 document.addEventListener('click',e=>{
   const a=e.target.closest?.('a[href]');
-  if(a&&/\/api\/(reports\/export\.csv|files\/)/.test(a.getAttribute('href'))){
+  if(a&&/\/api\/(reports\/export\.csv|audit\/export\.csv|files\/)/.test(a.getAttribute('href'))){
     e.preventDefault();
+    if(/export\.csv/.test(a.getAttribute('href'))&&currentId)log('report.export',{detail:/audit/.test(a.getAttribute('href'))?'İşlem kayıtları (CSV)':'Eğitim raporu (CSV)'});
     const note=document.getElementById('demo-note');
     if(note){note.textContent='Demo: dosya indirme ve CSV dışa aktarma gerçek sürümde çalışır.';note.hidden=false;setTimeout(()=>{note.hidden=true;},3500);}
   }

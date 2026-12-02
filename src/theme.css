@@ -207,3 +207,78 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .portal-hero p{color:#e3effb}
 .portal-hero p b,.portal-hero h1{color:#fff}
 .hero-date,.quality .hero-date{color:#cfeaff}
+
+/* Okuma ölçer */
+.read-meter{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:12px;background:var(--soft);border-radius:10px;padding:10px 12px;margin:6px 0 10px}
+.read-meter small{display:block;font-size:11.5px;font-weight:600;color:var(--muted)}
+.read-meter strong{font-size:18px;color:var(--text)}
+.read-meter .tiny-progress{margin:0;height:8px}
+.method-track{display:block}
+
+/* İşlem kayıtları */
+.audit-top{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;margin-bottom:16px;align-items:start}
+.audit-stats{display:grid;gap:12px}
+.live-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px var(--green-soft);margin-right:6px;vertical-align:middle}
+.online-list{list-style:none;margin:0;padding:0 12px 12px}
+.online-list button{width:100%;display:flex;align-items:center;gap:12px;border:0;background:none;padding:10px;border-radius:10px;text-align:left;color:var(--text)}
+.online-list button:hover{background:var(--soft)}
+.online-copy{flex:1;min-width:0}
+.online-copy strong{display:block;font-size:14px}
+.online-copy small{display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--muted)}
+.online-time{font-size:12.5px;font-weight:600;color:var(--green-text);text-align:right;white-space:nowrap}
+.online-time small{display:block;font-weight:500;color:var(--muted)}
+.avatar-sm{background:var(--primary-soft);color:var(--primary-text)}
+.audit-filters{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px;margin-bottom:16px}
+.audit-filters .search-field{flex:1 1 260px;max-width:none}
+.audit-filters .search-field input{height:40px}
+.audit-table td{vertical-align:top}
+.audit-table tr.row-alert td{background:var(--red-soft)}
+.audit-action{display:flex;align-items:center;gap:6px;font-weight:600;color:var(--text);margin-bottom:4px}
+.audit-detail{max-width:360px;color:var(--text-2);overflow-wrap:anywhere}
+.audit-device{display:inline-flex;align-items:center;gap:5px;color:var(--text-2)}
+.nowrap{white-space:nowrap}
+.mono{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+.audit-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--line)}
+
+/* Eğitim bazında takip */
+.report-tabs{margin:-6px 0 18px;width:max-content;max-width:100%}
+.report-tabs button{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.status-toolbar{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:12px;padding:14px;margin-bottom:14px}
+.status-summary{margin-bottom:14px}
+.status-bar{display:flex;height:10px;border-radius:10px;overflow:hidden;background:var(--soft-2);gap:2px;margin-bottom:10px}
+.status-bar i{display:block;min-width:6px}
+.seg-none{background:var(--line-strong)}.seg-progress{background:var(--amber)}.seg-exam{background:var(--primary)}.seg-done{background:var(--green)}
+.status-chips{display:flex;flex-wrap:wrap;gap:8px}
+.status-chip{border:1px solid var(--line);background:var(--surface);color:var(--text-2);border-radius:999px;padding:8px 13px;font-size:13.5px;font-weight:600;display:inline-flex;gap:6px;align-items:center}
+.status-chip b{color:var(--text)}
+.status-chip.on{background:var(--text);color:var(--surface);border-color:var(--text)}
+.status-chip.on b{color:var(--surface)}
+.chip-none b::before,.chip-progress b::before,.chip-exam b::before,.chip-done b::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.chip-none b::before{background:var(--line-strong)}.chip-progress b::before{background:var(--amber)}.chip-exam b::before{background:var(--primary)}.chip-done b::before{background:var(--green)}
+.status-list{list-style:none;margin:0;padding:0 8px 8px}
+.status-list li{display:grid;grid-template-columns:auto minmax(0,1.6fr) minmax(120px,1fr) auto minmax(0,1fr);gap:14px;align-items:center;padding:12px 10px;border-top:1px solid var(--line)}
+.status-list li:first-child{border-top:0}
+.status-person{border:0;background:none;text-align:left;padding:0;color:var(--text)}
+.status-person strong{display:block;font-size:14px}
+.status-person small{font-size:12.5px;color:var(--muted)}
+.status-person:hover strong{color:var(--primary-text)}
+.status-progress{display:flex;align-items:center;gap:8px}
+.status-progress .tiny-progress{flex:1;margin:0;height:7px}
+.status-progress span{font-size:12.5px;font-weight:600;color:var(--text-2);min-width:38px;text-align:right}
+.st-none .status-progress span{color:var(--muted)}
+.status-state{display:flex;gap:5px;flex-wrap:wrap}
+.status-meta{font-size:12.5px;color:var(--text-2);text-align:right}
+.status-meta small{display:block;color:var(--muted)}
+@media(max-width:900px){.audit-top{grid-template-columns:1fr}.audit-stats{grid-template-columns:repeat(3,minmax(0,1fr))}.status-toolbar{grid-template-columns:1fr 1fr}.status-toolbar .grow{grid-column:1/-1}}
+@media(max-width:760px){
+  .audit-stats{grid-template-columns:1fr 1fr 1fr;gap:8px}.audit-stats .kpi{flex-direction:column;align-items:flex-start;gap:6px;padding:12px}.audit-stats .kpi-icon{display:none}
+  .audit-filters .inline-label,.audit-filters .plain-select{flex:1 1 140px}
+  .audit-filters .inline-label input{width:100%}
+  .status-toolbar{grid-template-columns:1fr}
+  .status-list li{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"c p s" "c b b" "c m m";gap:6px 12px}
+  .status-list li .row-check{grid-area:c;align-self:start;margin-top:3px}
+  .status-person{grid-area:p}.status-state{grid-area:s;justify-content:flex-end}.status-progress{grid-area:b}.status-meta{grid-area:m;text-align:left}
+  .status-meta small{display:inline;margin-left:6px}
+  .report-tabs{width:100%}.report-tabs button{flex:1;justify-content:center}
+}
+@media print{.status-toolbar,.status-chips,.report-tabs,.row-check,.panel-header .row-gap,.bottom-nav,.demo-bar{display:none!important}}
