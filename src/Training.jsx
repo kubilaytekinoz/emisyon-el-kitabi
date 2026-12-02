@@ -11,7 +11,7 @@ const PdfViewer=React.lazy(()=>import('./PdfViewer.jsx'));
 const Pdf=props=><React.Suspense fallback={<div className="spinner center-spinner"/>}><PdfViewer {...props}/></React.Suspense>;
 
 const base=import.meta.env.BASE_URL.replace(/\/$/,'')+'/api';
-const fileUrl=f=>base+f.url;
+const fileUrl=f=>/^(data|blob):/.test(f.url)?f.url:base+f.url;
 const canManage=user=>user?.role==='admin'||user?.role==='quality';
 const STATUS={
   not_started:{label:'Başlamadı',tone:'neutral'},

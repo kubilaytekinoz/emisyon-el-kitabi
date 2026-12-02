@@ -71,6 +71,7 @@ Node.js 20+ gereklidir.
 - `npm start`: ayrı LABCORE servisi
 - `npm test`: API, SQLite, eğitim/sınav iş akışı testleri
 - `npm run backup`: SQLite çevrimiçi yedek
+- `npm run demo:build`: sunucusuz, örnek verili tek dosyalık arayüz demosu (`dist-demo/labcore-demo.html`); rol değiştirerek çalışan, kalite ve yönetici ekranları gezilebilir
 
 ## Teknik sınırlar
 

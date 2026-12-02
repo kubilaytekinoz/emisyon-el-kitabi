@@ -18,3 +18,4 @@ data/
 *.backup
 *.backup-*
 backups/
+dist-demo/
