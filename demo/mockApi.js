@@ -76,13 +76,15 @@ const exams=[
       {id:'q2',text:'Metoda uygun yapılamayan ölçümde ne yapılır?',options:['Sonuç yine raporlanır','Ölçüm durdurulur ve uygunsuzluk formu açılır','Müşteriye sorulur'],correct:1},
       {id:'q3',text:'Müşteri bilgileri tüm personelle paylaşılabilir.',options:['Doğru','Yanlış'],correct:1}]}
 ];
-const assignments=[]; // {trainingId,userId,dueDate,assignedAt}
+const assignments=[]; // {trainingId,userId,dueDate,assignedAt,cycle,cycleStartedAt,reason}
+const history=[];     // önceki döngüler (tekrar atamada)
 const progress=[];    // {userId,trainingId,viewCount,secondsSpent,videoPosition,firstViewedAt,lastViewedAt,completedAt}
 const attempts=[];    // {id,examId,userId,examVersion,questions,answers,startedAt,deadlineAt,submittedAt,score,correctCount,total,passed}
 const staff=['u-mehmet','u-zeynep','u-ali','u-elif','u-burak'];
-staff.forEach(u=>assignments.push({trainingId:'t-kkd',userId:u,dueDate:dateOnly(10),assignedAt:iso(-12)}));
-staff.forEach(u=>assignments.push({trainingId:'t-17025',userId:u,dueDate:dateOnly(20),assignedAt:iso(-9)}));
-['u-mehmet','u-ali','u-burak'].forEach(u=>assignments.push({trainingId:'t-baca',userId:u,dueDate:dateOnly(-3),assignedAt:iso(-20)}));
+const AS=(trainingId,userId,due,at,extra={})=>assignments.push({trainingId,userId,dueDate:dateOnly(due),assignedAt:iso(at),cycle:1,cycleStartedAt:null,reason:'',...extra});
+staff.forEach(u=>AS('t-kkd',u,10,-12));
+staff.forEach(u=>AS('t-17025',u,20,-9));
+['u-mehmet','u-ali','u-burak'].forEach(u=>AS('t-baca',u,-3,-20));
 const P=(userId,trainingId,views,minutes,first,last,done)=>progress.push({userId,trainingId,viewCount:views,secondsSpent:minutes*60,
   videoPosition:0,firstViewedAt:iso(first),lastViewedAt:iso(last),completedAt:done===null?null:iso(done)});
 P('u-zeynep','t-kkd',3,26,-11,-8,-8);P('u-ali','t-kkd',2,19,-10,-7,-7);P('u-elif','t-kkd',1,6,-4,-4,null);P('u-burak','t-kkd',4,31,-11,-6,-6);
@@ -103,10 +105,24 @@ A('e-kkd','u-burak',-6,{q1:0,q2:1,q3:0,q4:2});
 A('e-17025','u-zeynep',-5,{q1:1,q2:1,q3:1});A('e-17025','u-elif',-6,{q1:1,q2:0,q3:1});
 
 const methods=defaultMethods.map(m=>({...m,version:1,updated_at:iso(-90)}));
+
+// Örnek tekrar eğitim: Burak KKD eğitimini geçmişti, sahada baret kullanmadığı görülünce tekrar atandı.
+{const a=assignments.find(x=>x.trainingId==='t-kkd'&&x.userId==='u-burak');
+  history.push({id:uid(),trainingId:'t-kkd',userId:'u-burak',cycle:1,assignedAt:iso(-12),dueDate:dateOnly(-2),reason:'',completedAt:iso(-6),
+    viewCount:4,secondsSpent:31*60,bestScore:75,passed:true,closedAt:iso(-1),closedBy:'Ayşe Yılmaz',nextReason:'Sahada baret kullanılmadığı gözlendi'});
+  Object.assign(a,{cycle:2,cycleStartedAt:iso(-1),assignedAt:iso(-1),dueDate:dateOnly(6),reason:'Sahada baret kullanılmadığı gözlendi'});
+  const p=progress.findIndex(x=>x.trainingId==='t-kkd'&&x.userId==='u-burak');progress.splice(p,1);}
+// Örnek metot eğitimi: K-01 metodu saha ekibine zorunlu kılındı.
+{const m=methods[0];
+  trainings.push({id:'t-k01',title:m.id+' · '+m.title+' — Metot Eğitimi',category:'Metot',status:'published',audience:'assigned',methodId:m.id,
+    description:m.standard,body:'Bu eğitim, '+m.id+' metodunun uygulama adımlarını, kritik noktalarını ve durdurma koşullarını kapsar. Metot kartını sonuna kadar okuyun ve "Metodu okudum, anladım" ile onaylayın.',
+    files:[],createdAt:iso(-4),updatedAt:iso(-4)});
+  ['u-mehmet','u-ali','u-burak'].forEach(u=>AS('t-k01',u,5,-4,{reason:'Metot revize edildi'}));
+  P('u-ali','t-k01',1,9,-3,-3,-3);}
 const fieldSessions=[];
 
 // ---------------- Oturum (rol, adres çubuğundaki #rol ile korunur) ----------------
-const ROLE_USERS={calisan:'u-mehmet',kalite:'u-kalite',yonetici:'u-admin'};
+const ROLE_USERS={calisan:'u-burak',kalite:'u-kalite',yonetici:'u-admin'};
 let currentId=ROLE_USERS[(location.hash||'').slice(1)]||null;
 export const demoUsers=ROLE_USERS;
 export function setDemoUser(id){currentId=id;}
@@ -117,6 +133,7 @@ const needManager=()=>{const u=need();if(!isManager(u))fail(403,'Kalite veya yö
 
 // ---------------- Yardımcılar (sunucu mantığının aynısı) ----------------
 const assigned=(t,u)=>assignments.find(a=>a.trainingId===t&&a.userId===u);
+const cycleStart=(t,u)=>assigned(t,u)?.cycleStartedAt||'';
 const prog=(u,t)=>progress.find(p=>p.userId===u&&p.trainingId===t);
 const examOf=(t,activeOnly)=>exams.find(e=>e.trainingId===t&&(!activeOnly||e.active));
 const userAttempts=(e,u)=>attempts.filter(a=>a.examId===e&&a.userId===u).sort((a,b)=>b.startedAt.localeCompare(a.startedAt));
@@ -126,7 +143,7 @@ function canView(u,t){
 }
 function statusOf(u,t){
   const p=prog(u,t.id);const a=assigned(t.id,u);const e=examOf(t.id,true);
-  const sub=e?userAttempts(e.id,u).filter(x=>x.submittedAt):[];
+  const sub=e?userAttempts(e.id,u).filter(x=>x.submittedAt&&x.startedAt>=cycleStart(t.id,u)):[];
   const passed=sub.some(x=>x.passed);
   const done=!!p?.completedAt;const examOk=!e||passed;
   let status='not_started';if(p?.firstViewedAt)status='in_progress';if(done)status=examOk?'completed':'exam_pending';
@@ -170,7 +187,8 @@ function reportRows(filter){
       trainingId:t.id,title:t.title,category:t.category,assigned:!!a,dueDate:a?.dueDate||null,viewCount:p?.viewCount||0,
       secondsSpent:p?.secondsSpent||0,firstViewedAt:p?.firstViewedAt||null,lastViewedAt:p?.lastViewedAt||null,
       completedAt:p?.completedAt||null,hasExam:!!s.e,attemptCount:s.sub.length,bestScore:s.best,
-      examPassed:s.e?s.passed:null,lastExamAt:s.sub[0]?.submittedAt||null,status:s.status,overdue:s.overdue});
+      examPassed:s.e?s.passed:null,lastExamAt:s.sub[0]?.submittedAt||null,status:s.status,overdue:s.overdue,
+      cycle:a?.cycle||null,assignReason:a?.reason||'',methodId:t.methodId||null});
   }
   return rows.sort((a,b)=>a.fullName.localeCompare(b.fullName,'tr')||a.title.localeCompare(b.title,'tr'));
 }
@@ -188,9 +206,21 @@ const routes=[
     return {methods:methods.length,users:users.filter(x=>x.active).length,
       sessions:u.role==='admin'?fieldSessions.length:fieldSessions.filter(s=>s.user_id===u.id).length,trainingsOpen:open};}],
   ['GET','/methods',()=>{need();return {methods:clone(methods)};}],
-  ['PUT','/methods/:id',(b,p)=>{const u=need();if(u.role!=='admin')fail(403,'Yönetici yetkisi gerekiyor.');
+  ['PUT','/methods/:id',(b,p)=>{needManager();
     const m=methods.find(x=>x.id===p.id);Object.assign(m,b,{version:m.version+1,updated_at:new Date().toISOString()});return {ok:true,version:m.version};}],
-  ['POST','/methods',()=>fail(400,'Demo sürümünde yeni metot eklenmez.')],
+  ['POST','/methods',(b)=>{needManager();const id=String(b.id||'').trim().toUpperCase();
+    if(!/^[A-Z0-9_-]{3,40}$/.test(id)||!String(b.title||'').trim())fail(400,'Metot kodu, başlığı veya adımları geçersiz.');
+    if(methods.some(m=>m.id===id))fail(409,'Bu kayıt zaten mevcut.');
+    methods.push({...clone(b),id,version:1,updated_at:new Date().toISOString(),
+      phases:b.phases.map((ph,i)=>({id:ph.id||'p'+(i+1),title:ph.title,items:ph.items.filter(Boolean)}))});return {ok:true};}],
+  ['POST','/methods/:id/require',(b,p)=>{const u=needManager();const m=methods.find(x=>x.id===p.id);
+    if(!b.userIds?.length)fail(400,'Personel seçin.');
+    let t=trainings.find(x=>x.methodId===m.id&&x.status!=='archived');let createdTraining=false;
+    if(!t){const ts=new Date().toISOString();t={id:uid(),title:m.id+' · '+m.title+' — Metot Eğitimi',category:'Metot',status:'published',audience:'assigned',
+      methodId:m.id,description:m.standard,body:'Bu eğitim, '+m.id+' metodunun uygulama adımlarını, kritik noktalarını ve durdurma koşullarını kapsar. Metot kartını sonuna kadar okuyun ve "Metodu okudum, anladım" ile onaylayın.',
+      files:[],createdAt:ts,updatedAt:ts};trainings.push(t);createdTraining=true;}
+    const r=assignUsers(t.id,b.userIds,{dueDate:b.dueDate||null,reason:b.reason||'Metot zorunlu kılındı',restart:true},u);
+    return {ok:true,trainingId:t.id,createdTraining,...r};}],
   ['GET','/field-sessions',()=>{const u=need();
     return {sessions:clone(fieldSessions.filter(s=>u.role==='admin'||s.user_id===u.id))};}],
   ['POST','/field-sessions',(b)=>{const u=need();const m=methods.find(x=>x.id===b.methodId);const id=uid();const ts=new Date().toISOString();
@@ -214,7 +244,7 @@ const routes=[
       const s=statusOf(u.id,t);const kinds=[...new Set(t.files.map(f=>f.kind))];
       return {id:t.id,title:t.title,description:t.description,category:t.category,audience:t.audience,publishStatus:t.status,
         updatedAt:t.updatedAt,fileCount:t.files.length,kinds,hasText:!!t.body.trim(),hasExam:!!s.e,assigned:!!s.a,
-        dueDate:s.a?.dueDate||null,bestScore:s.best,examPassed:s.passed,completedAt:s.p?.completedAt||null,status:s.status,overdue:s.overdue,
+        dueDate:s.a?.dueDate||null,methodId:t.methodId||null,cycle:s.a?.cycle||null,assignReason:s.a?.reason||'',bestScore:s.best,examPassed:s.passed,completedAt:s.p?.completedAt||null,status:s.status,overdue:s.overdue,
         ...(manager?{assignedCount:assignments.filter(a=>a.trainingId===t.id).length,
           completedCount:progress.filter(p=>p.trainingId===t.id&&p.completedAt).length}:{})};})};}],
   ['GET','/trainings/:id',(b,p)=>{const u=need();const t=trainings.find(x=>x.id===p.id);
@@ -223,22 +253,28 @@ const routes=[
     return {training:{id:t.id,title:t.title,description:t.description,category:t.category,body:t.body,audience:t.audience,
       status:t.status,createdAt:t.createdAt,updatedAt:t.updatedAt,files:t.files.map(fileOut),
       progress:pr?{...pr}:null,assigned:!!a,dueDate:a?.dueDate||null,
+      methodId:t.methodId||null,method:t.methodId?clone(methods.find(m=>m.id===t.methodId)):null,
+      cycle:a?.cycle||null,assignReason:a?.reason||'',reassignedAt:a?.cycle>1?a.cycleStartedAt:null,
       exam:manager?fullExam(e):(e?.active?publicExam(e):null),
-      attempts:e?userAttempts(e.id,u.id).map(closeExpired).map(summary):[],
-      ...(manager?{assignments:assignments.filter(x=>x.trainingId===t.id).map(x=>({userId:x.userId,dueDate:x.dueDate,assignedAt:x.assignedAt}))}:{})}};}],
+      attempts:e?userAttempts(e.id,u.id).filter(x=>x.startedAt>=cycleStart(t.id,u.id)).map(closeExpired).map(summary):[],
+      ...(manager?{assignments:assignments.filter(x=>x.trainingId===t.id).map(x=>({userId:x.userId,dueDate:x.dueDate,assignedAt:x.assignedAt,cycle:x.cycle}))}:{})}};}],
+  ['POST','/trainings/:id/assign',(b,p)=>{const u=needManager();const t=trainings.find(x=>x.id===p.id);
+    if(!b.userIds?.length)fail(400,'Personel seçin.');if(b.restart&&!String(b.reason||'').trim())fail(400,'Tekrar atama için gerekçe yazın.');
+    if(t.status==='draft')t.status='published';
+    return {ok:true,...assignUsers(t.id,b.userIds,{dueDate:b.dueDate||null,reason:String(b.reason||'').trim(),restart:b.restart===true},u)};}],
   ['POST','/trainings',(b)=>{needManager();if(!String(b.title||'').trim())fail(400,'Eğitim başlığı gerekli.');
     const ts=new Date().toISOString();const t={id:uid(),title:b.title.trim(),description:b.description||'',category:b.category||'',
-      body:b.body||'',audience:b.audience==='all'?'all':'assigned',status:b.status||'draft',files:[],createdAt:ts,updatedAt:ts};
+      body:b.body||'',audience:b.audience==='all'?'all':'assigned',status:b.status||'draft',methodId:b.methodId||null,files:[],createdAt:ts,updatedAt:ts};
     trainings.push(t);return {id:t.id};}],
   ['PUT','/trainings/:id',(b,p)=>{needManager();const t=trainings.find(x=>x.id===p.id);
     if(!String(b.title||'').trim())fail(400,'Eğitim başlığı gerekli.');
     Object.assign(t,{title:b.title.trim(),description:b.description||'',category:b.category||'',body:b.body||'',
-      audience:b.audience==='all'?'all':'assigned',status:b.status,updatedAt:new Date().toISOString()});return {ok:true};}],
+      audience:b.audience==='all'?'all':'assigned',status:b.status,methodId:b.methodId||null,updatedAt:new Date().toISOString()});return {ok:true};}],
   ['PUT','/trainings/:id/assignments',(b,p)=>{const u=needManager();
     const keep=new Map(b.assignments.map(a=>[a.userId,a.dueDate||null]));
     for(let i=assignments.length-1;i>=0;i--){const a=assignments[i];
       if(a.trainingId!==p.id)continue;if(!keep.has(a.userId))assignments.splice(i,1);else{a.dueDate=keep.get(a.userId);keep.delete(a.userId);}}
-    for(const [userId,dueDate] of keep)assignments.push({trainingId:p.id,userId,dueDate,assignedAt:new Date().toISOString(),by:u.id});
+    for(const [userId,dueDate] of keep)assignments.push({trainingId:p.id,userId,dueDate,assignedAt:new Date().toISOString(),by:u.id,cycle:1,cycleStartedAt:null,reason:''});
     return {ok:true};}],
   ['DELETE','/trainings/:id/files/:fid',(b,p)=>{needManager();const t=trainings.find(x=>x.id===p.id);
     t.files=t.files.filter(f=>f.id!==p.fid);return {ok:true};}],
@@ -261,7 +297,7 @@ const routes=[
   ['POST','/exams/:id/attempts',(b,p)=>{const u=need();const exam=exams.find(e=>e.id===p.id);
     const t=trainings.find(x=>x.id===exam?.trainingId);if(!exam||!canView(u,t))fail(404,'Sınav bulunamadı.');
     if(!exam.active)fail(409,'Bu sınav şu anda kapalı.');
-    const list=userAttempts(exam.id,u.id).map(closeExpired);const open=list.find(a=>!a.submittedAt);
+    const list=userAttempts(exam.id,u.id).filter(x=>x.startedAt>=cycleStart(t.id,u.id)).map(closeExpired);const open=list.find(a=>!a.submittedAt);
     if(open)return {attempt:attemptOut(open,u)};
     if(exam.maxAttempts&&list.length>=exam.maxAttempts)fail(409,'Deneme hakkınız doldu. Kalite birimiyle görüşün.');
     if(list.some(a=>a.passed))fail(409,'Bu sınavı zaten geçtiniz.');
@@ -291,12 +327,67 @@ const routes=[
         lastActivity:last,averageScore:scores.length?Math.round(scores.reduce((a,b)=>a+b,0)/scores.length):null};})};}],
   ['GET','/reports/employees/:id',(b,p)=>{needManager();const u=users.find(x=>x.id===p.id);
     return {employee:{...u},trainings:reportRows(x=>x.id===u.id),
+      history:history.filter(h=>h.userId===u.id).sort((a,b)=>b.closedAt.localeCompare(a.closedAt))
+        .map(h=>({...h,title:trainings.find(t=>t.id===h.trainingId)?.title})),
       attempts:attempts.filter(a=>a.userId===u.id).sort((a,b)=>b.startedAt.localeCompare(a.startedAt)).map(a=>{
         const t=trainings.find(x=>x.id===exams.find(e=>e.id===a.examId).trainingId);
         return {...summary(a),trainingId:t.id,trainingTitle:t.title};})};}],
   ['GET','/reports/trainings/:id',(b,p)=>{needManager();const t=trainings.find(x=>x.id===p.id);
     return {training:{id:t.id,title:t.title},rows:reportRows((u,x)=>x.id===t.id)};}]
 ];
+function assignUsers(trainingId,userIds,{dueDate,reason,restart},actor){
+  const ts=new Date().toISOString();let created=0,restarted=0,updated=0;const t=trainings.find(x=>x.id===trainingId);const e=examOf(trainingId,true);
+  for(const userId of userIds){
+    const a=assigned(trainingId,userId);const pi=progress.findIndex(x=>x.userId===userId&&x.trainingId===trainingId);const pr=progress[pi];
+    if(a&&!restart){a.dueDate=dueDate;if(reason)a.reason=reason;updated++;continue;}
+    if(a||pr){const s=statusOf(userId,t);
+      history.push({id:uid(),trainingId,userId,cycle:a?.cycle||0,assignedAt:a?.cycleStartedAt||a?.assignedAt||pr?.firstViewedAt||null,dueDate:a?.dueDate||null,
+        reason:a?.reason||'',completedAt:pr?.completedAt||null,viewCount:pr?.viewCount||0,secondsSpent:pr?.secondsSpent||0,
+        bestScore:s.best,passed:e&&s.sub.length?s.passed:null,closedAt:ts,closedBy:actor.fullName,nextReason:reason});
+      if(pi>=0)progress.splice(pi,1);
+      if(e)attempts.filter(x=>x.examId===e.id&&x.userId===userId&&!x.submittedAt).forEach(x=>grade(x,x.answers));}
+    if(a){Object.assign(a,{cycle:a.cycle+1,cycleStartedAt:ts,assignedAt:ts,dueDate,reason});restarted++;}
+    else{assignments.push({trainingId,userId,dueDate,assignedAt:ts,cycle:pr?2:1,cycleStartedAt:ts,reason});pr?restarted++:created++;}
+  }
+  return {created,restarted,updated};
+}
+function dashboard(){
+  const u=need();const mine=reportRows(x=>x.id===u.id).filter(r=>r.assigned);
+  const openAll=trainings.filter(t=>t.status==='published'&&t.audience==='all'&&!assigned(t.id,u.id)&&!prog(u.id,t.id)?.completedAt).length;
+  const results=attempts.filter(a=>a.userId===u.id&&a.submittedAt).sort((a,b)=>b.submittedAt.localeCompare(a.submittedAt)).slice(0,5).map(a=>{
+    const t=trainings.find(x=>x.id===exams.find(e=>e.id===a.examId).trainingId);return {trainingId:t.id,title:t.title,score:a.score,passed:a.passed,submittedAt:a.submittedAt};});
+  const out={me:{total:mine.length,completed:mine.filter(r=>r.status==='completed').length,overdue:mine.filter(r=>r.overdue).length,openAll,
+    upcoming:mine.filter(r=>r.status!=='completed').sort((a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999')).slice(0,6)
+      .map(r=>({trainingId:r.trainingId,title:r.title,category:r.category,dueDate:r.dueDate,status:r.status,overdue:r.overdue,cycle:r.cycle,assignReason:r.assignReason,methodId:r.methodId})),
+    results}};
+  if(isManager(u)){
+    const active=new Set(users.filter(x=>x.active&&x.role!=='admin').map(x=>x.id));
+    const rows=reportRows(x=>active.has(x.id)).filter(r=>r.assigned);
+    const tried=rows.filter(r=>r.hasExam&&r.attemptCount);const scored=rows.filter(r=>r.bestScore!==null);
+    const depts=new Map();
+    for(const r of rows){const d=r.department||'Departmansız';const x=depts.get(d)||{name:d,total:0,completed:0,overdue:0};x.total++;if(r.status==='completed')x.completed++;if(r.overdue)x.overdue++;depts.set(d,x);}
+    const attention=[];
+    for(const r of rows){const base={userId:r.userId,fullName:r.fullName,department:r.department,trainingId:r.trainingId,title:r.title,dueDate:r.dueDate};
+      if(r.overdue)attention.push({...base,kind:'overdue',date:r.dueDate});
+      else if(r.hasExam&&r.attemptCount&&!r.examPassed)attention.push({...base,kind:'failed',date:r.lastExamAt,score:r.bestScore});
+      else if(r.status==='exam_pending')attention.push({...base,kind:'exam_pending',date:r.completedAt});}
+    const order={overdue:0,failed:1,exam_pending:2};attention.sort((a,b)=>order[a.kind]-order[b.kind]||String(a.date).localeCompare(String(b.date)));
+    const name=id=>users.find(x=>x.id===id)?.fullName;const title=id=>trainings.find(x=>x.id===id)?.title;
+    const activity=[
+      ...progress.filter(p=>p.completedAt).map(p=>({at:p.completedAt,kind:'complete',who:name(p.userId),title:title(p.trainingId),trainingId:p.trainingId})),
+      ...attempts.filter(a=>a.submittedAt).map(a=>{const tid=exams.find(e=>e.id===a.examId).trainingId;return {at:a.submittedAt,kind:'exam',who:name(a.userId),title:title(tid),trainingId:tid,score:a.score,passed:a.passed};}),
+      ...assignments.map(a=>({at:a.assignedAt,kind:a.cycle>1?'reassign':'assign',who:name(a.userId),title:title(a.trainingId),trainingId:a.trainingId,reason:a.reason}))
+    ].filter(x=>x.at&&x.who&&x.title).sort((a,b)=>b.at.localeCompare(a.at)).slice(0,12);
+    out.quality={kpi:{people:active.size,assignments:rows.length,completed:rows.filter(r=>r.status==='completed').length,overdue:rows.filter(r=>r.overdue).length,
+      passRate:tried.length?Math.round(tried.filter(r=>r.examPassed).length/tried.length*100):null,
+      averageScore:scored.length?Math.round(scored.reduce((n,r)=>n+r.bestScore,0)/scored.length):null,
+      retraining:rows.filter(r=>(r.cycle||1)>1&&r.status!=='completed').length,
+      published:trainings.filter(t=>t.status==='published').length,drafts:trainings.filter(t=>t.status==='draft').length},
+      departments:[...depts.values()].sort((a,b)=>a.name.localeCompare(b.name,'tr')),attention:attention.slice(0,12),attentionTotal:attention.length,activity};
+  }
+  return out;
+}
+routes.push(['GET','/dashboard',()=>dashboard()]);
 function match(method,url){
   const path=url.split('?')[0];
   for(const [m,pattern,handler] of routes){

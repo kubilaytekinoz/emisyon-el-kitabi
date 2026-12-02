@@ -8,15 +8,16 @@ import {
 } from 'lucide-react';
 import { api } from './api.js';
 import { niceDate, roleLabel, Pill, SectionHeading, Empty } from './ui.jsx';
-import { TrainingsPage, ReportsPage } from './Training.jsx';
+import { TrainingsPage, ReportsPage, RequireMethodModal } from './Training.jsx';
+import { QualityDashboard, EmployeeHome } from './Portal.jsx';
 
 const pages=[
-  {id:'dashboard',label:'Genel Bakış',icon:LayoutDashboard},
-  {id:'methods',label:'Metot Kütüphanesi',icon:BookOpen},
-  {id:'sessions',label:'Saha Kayıtları',icon:ClipboardCheck},
-  {id:'trainings',label:'Eğitimler',icon:GraduationCap},
-  {id:'reports',label:'Eğitim Raporları',icon:BarChart3,manage:true},
-  {id:'users',label:'Kullanıcı Yönetimi',icon:Users,admin:true}
+  {id:'dashboard',label:'Ana Sayfa',icon:LayoutDashboard,section:'PORTAL'},
+  {id:'trainings',label:'Eğitimler',icon:GraduationCap,section:'EĞİTİM'},
+  {id:'reports',label:'Personel ve Raporlar',icon:BarChart3,manage:true,section:'EĞİTİM'},
+  {id:'methods',label:'Metot Kütüphanesi',icon:BookOpen,section:'KALİTE VE SAHA'},
+  {id:'sessions',label:'Saha Kayıtları',icon:ClipboardCheck,section:'KALİTE VE SAHA'},
+  {id:'users',label:'Kullanıcı Yönetimi',icon:Users,admin:true,section:'YÖNETİM'}
 ];
 const isManager=user=>user?.role==='admin'||user?.role==='quality';
 const shortName=user=>user?.fullName?.split(' ')[0]||user?.username||'';
@@ -24,8 +25,8 @@ const countSteps=method=>(method?.phases||[]).reduce((n,p)=>n+(p.items?.length||
 const progress=s=>{const keys=(s.method_snapshot?.phases||[]).flatMap(p=>p.items.map((_,i)=>p.id+':'+i));return keys.length?Math.round(keys.filter(k=>s.checks?.[k]).length/keys.length*100):0;};
 function Brand({small=false}){
   return <div className={'brand '+(small?'brand-small':'')}>
-    <span className="brand-mark"><Wind size={22} strokeWidth={2.3}/></span>
-    <span className="brand-text">LAB<span>CORE</span><small>FIELD OPERATIONS</small></span>
+    <span className="brand-mark"><ShieldCheck size={22} strokeWidth={2.3}/></span>
+    <span className="brand-text">Ege<span>Test</span><small>KALİTE & EĞİTİM PORTALI</small></span>
   </div>;
 }
 function Login({onLogin}){
@@ -46,7 +47,7 @@ function Login({onLogin}){
         <div className="login-content">
           <span className="eyebrow"><span className="pulse-dot"/> GÜVENLİ PERSONEL GİRİŞİ</span>
           <h1>Tekrar hoş geldiniz.</h1>
-          <p>Emisyon ve imisyon saha çalışmalarınız için dijital çalışma alanınıza giriş yapın.</p>
+          <p>EgeTest Kalite ve Eğitim Portalı: eğitimleriniz, sınavlarınız, metotlarınız ve saha kayıtlarınız tek yerde.</p>
           <form onSubmit={submit} className="stack">
             <label className="field-label">Kullanıcı adı
               <input autoComplete="username" name="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="kullanici.adi" required autoFocus/>
@@ -60,15 +61,15 @@ function Login({onLogin}){
           </form>
           <div className="login-tip"><LockKeyhole size={18}/><span>Hesabınız yalnızca sistem yöneticisi tarafından oluşturulur. Şifre değişikliği için yöneticinize başvurun.</span></div>
         </div>
-        <div className="login-footer">LABCORE · Dijital Saha El Kitabı <span>v0.1</span></div>
+        <div className="login-footer">EgeTest · Kalite ve Eğitim Portalı <span>v1.0</span></div>
       </div>
       <div className="login-art">
         <div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit orbit-three"/>
         <div className="login-art-inner">
-          <div className="glass-tag"><Sparkles size={16}/> DAHA AKILLI SAHA YÖNETİMİ</div>
-          <h2>Her ölçümde<br/><em>netlik.</em><br/>Her adımda<br/><em>güven.</em></h2>
-          <p>Yöntemler, kritik kontroller ve saha kayıtları. Tüm ekip için tek bir dijital merkez.</p>
-          <div className="glass-progress"><span><CheckCircle2 size={17}/> Yöntem adımları</span><div className="progress-bars"><i/><i/><i/><i/><i/></div><strong>Kontrol sende.</strong></div>
+          <div className="glass-tag"><Sparkles size={16}/> KALİTE · EĞİTİM · METOT</div>
+          <h2>Her eğitimde<br/><em>yetkinlik.</em><br/>Her ölçümde<br/><em>güven.</em></h2>
+          <p>Eğitimler, sınavlar, metot kartları ve saha kayıtları. Tüm ekip için tek bir kalite merkezi.</p>
+          <div className="glass-progress"><span><CheckCircle2 size={17}/> Eğitim ilerlemesi</span><div className="progress-bars"><i/><i/><i/><i/><i/></div><strong>Kontrol sende.</strong></div>
         </div>
       </div>
     </div>
@@ -84,22 +85,10 @@ function MethodCard({method,onClick}){
     <div className="method-footer"><span><ClipboardCheck size={15}/> {countSteps(method)} kontrol adımı</span><ArrowRight size={18}/></div>
   </button>;
 }
-function Dashboard({user,stats,methods,sessions,onGo,onSelectMethod,onSelectSession,onStart}){
+// Ana sayfanın alt bölümü: metotlar ve saha kayıtları
+function FieldColumns({methods,sessions,onGo,onSelectMethod,onSelectSession,onStart}){
   return <>
-    <div className="welcome-banner">
-      <div className="banner-content"><span className="banner-label"><span className="pulse-dot"/> SAHA KONTROL MERKEZİ</span>
-        <h1>Merhaba, {shortName(user)} <span className="wave">✦</span></h1>
-        <p>Bugünkü saha çalışmalarına hazırsın. Metotların ve kontrol listelerin tek bir yerde.</p>
-        <button className="btn btn-light" onClick={()=>onGo('methods')}>Metotlara göz at <ArrowRight size={17}/></button>
-      </div><div className="banner-visual"><div className="circle circle-one"/><div className="circle circle-two"/><FlaskConical size={91} strokeWidth={1}/></div>
-    </div>
-    {stats.trainingsOpen>0&&<button className="training-alert" onClick={()=>onGo('trainings')}><GraduationCap size={22}/><span><strong>Tamamlanmamış {stats.trainingsOpen} eğitimin var</strong><small>Eğitimlerim sayfasından izleyip sınavlara girebilirsin.</small></span><ArrowRight size={18}/></button>}
-    <div className="stats-grid">
-      <div className="stat-card"><div className="stat-icon blue"><BookOpen size={21}/></div><span>Metot kütüphanesi</span><strong>{stats.methods??'—'}</strong><small>Adım adım saha rehberi</small></div>
-      <div className="stat-card"><div className="stat-icon lilac"><ClipboardCheck size={21}/></div><span>Saha kayıtlarım</span><strong>{stats.sessions??'—'}</strong><small>Merkezi kayıt sistemi</small></div>
-      <div className="stat-card"><div className="stat-icon green"><Users size={21}/></div><span>Aktif ekip</span><strong>{stats.users??'—'}</strong><small>Yetkili kullanıcılar</small></div>
-    </div>
-    <div className="dashboard-columns">
+    <div className="dashboard-columns home-columns">
       <section className="panel"><div className="panel-header"><div><span className="eyebrow">HIZLI ERİŞİM</span><h2>Öne çıkan metotlar</h2></div><button className="text-button" onClick={()=>onGo('methods')}>Tümünü gör <ArrowRight size={15}/></button></div>
         <div className="quick-methods">{methods.slice(0,5).map(m=><button key={m.id} onClick={()=>onSelectMethod(m.id)} className="quick-method">
           <span className="quick-icon"><FlaskConical size={19}/></span><span className="quick-copy"><strong>{m.title}</strong><small>{m.standard}</small></span><ChevronRight size={18}/></button>)}</div>
@@ -114,7 +103,7 @@ function Dashboard({user,stats,methods,sessions,onGo,onSelectMethod,onSelectSess
     <div className="disclaimer"><ShieldCheck size={19}/><span><strong>Teknik doğrulama notu:</strong> Yöntem kartları eğitim amaçlı taslaktır. Sahada yalnızca teknik sorumlu tarafından doğrulanmış güncel SOP, cihaz talimatları ve uygulanabilir mevzuat esas alınmalıdır.</span></div>
   </>;
 }
-function MethodDetail({method,isAdmin,onBack,onEdit,onStart}){
+function MethodDetail({method,isAdmin,onBack,onEdit,onStart,onRequire}){
   const [tab,setTab]=useState('steps');
   useEffect(()=>setTab('steps'),[method.id]);
   return <div className="detail-page">
@@ -122,6 +111,7 @@ function MethodDetail({method,isAdmin,onBack,onEdit,onStart}){
     <div className="detail-hero"><div><span className="eyebrow">METOT NO: {method.id} · SÜRÜM {method.version}</span><h1>{method.title}</h1>
       <p>{method.standard}</p><div className="inline-tags"><Pill tone="blue">{method.category}</Pill><Pill tone="amber">SOP kontrolü gerekli</Pill></div></div>
       <div className="detail-actions">{isAdmin&&<button className="btn btn-outline" onClick={onEdit}><Settings2 size={16}/> Düzenle</button>}
+        {isAdmin&&<button className="btn btn-outline" onClick={onRequire}><ShieldCheck size={16}/> Personele zorunlu kıl</button>}
         <button className="btn btn-primary" onClick={onStart}><Plus size={16}/> Saha kaydı başlat</button></div>
     </div>
     <div className="detail-layout"><div className="detail-main">
@@ -193,7 +183,7 @@ function MethodEditor({method,onClose,onSaved,notify}){
     }catch(e){notify(e.message,true);}finally{setBusy(false);}
   };
   return <div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
-    <div className="drawer"><div className="drawer-head"><div><span className="eyebrow">YÖNETİCİ İŞLEMİ</span><h2>{isNew?'Yeni metot ekle':'Metot düzenle'}</h2></div><button className="icon-button" onClick={onClose} aria-label="Kapat"><X size={20}/></button></div>
+    <div className="drawer"><div className="drawer-head"><div><span className="eyebrow">KALİTE İŞLEMİ</span><h2>{isNew?'Yeni metot ekle':'Metot düzenle'}</h2></div><button className="icon-button" onClick={onClose} aria-label="Kapat"><X size={20}/></button></div>
       <form className="drawer-body stack" onSubmit={save}>
         <div className="form-grid"><label className="field-label">Metot kodu<input disabled={!isNew} value={draft.id} onChange={e=>set('id',e.target.value)} placeholder="K-16" required/></label>
           <label className="field-label">Kategori<select value={draft.category} onChange={e=>set('category',e.target.value)}><option>Emisyon</option><option>İmisyon</option><option>Fiziksel</option><option>Laboratuvar</option></select></label></div>
@@ -305,6 +295,9 @@ export default function App(){
   const [newSession,setNewSession]=useState(null);
   const [toast,setToast]=useState(null);
   const [mobileMenu,setMobileMenu]=useState(false);
+  // Sayfalar arası geçiş: ana sayfadan belirli eğitime / personel kartına git
+  const [jump,setJump]=useState({key:0});
+  const [requireMethod,setRequireMethod]=useState(null);
   useEffect(()=>{api('/me').then(r=>setUser(r.user)).catch(()=>setUser(null));},[]);
   async function reload(){
     const [m,s,o]=await Promise.all([api('/methods'),api('/field-sessions'),api('/overview')]);
@@ -316,7 +309,8 @@ export default function App(){
     setToast({message,error});
     window.setTimeout(()=>setToast(null),4600);
   };
-  const nav=id=>{setPage(id);setMethodId(null);setSessionId(null);setMobileMenu(false);setSearch('');};
+  const nav=(id,extra={})=>{setPage(id);setMethodId(null);setSessionId(null);setMobileMenu(false);setSearch('');setJump(j=>({key:j.key+1,...extra}));window.scrollTo?.(0,0);};
+  const manager=isManager(user);
   const method=methods.find(m=>m.id===methodId);
   const session=sessions.find(s=>s.id===sessionId);
   const filtered=useMemo(()=>methods.filter(m=>(m.title+' '+m.id+' '+m.standard+' '+m.category).toLowerCase().includes(search.toLowerCase())),[methods,search]);
@@ -328,25 +322,32 @@ export default function App(){
   return <div className="app-shell">
     <aside className={'sidebar '+(mobileMenu?'sidebar-visible':'')}>
       <div className="sidebar-top"><Brand/><button className="mobile-close icon-button" onClick={()=>setMobileMenu(false)}><X size={18}/></button></div>
-      <div className="workspace-tag"><span className="workspace-icon"><Activity size={18}/></span><span><strong>Saha Yönetimi</strong><small>Çalışma alanı</small></span><ChevronDown size={15}/></div>
-      <div className="nav-label">ÇALIŞMA ALANI</div><nav className="nav">
-        {pages.filter(x=>(!x.admin||user.role==='admin')&&(!x.manage||isManager(user))).map(item=>{const Icon=item.icon;return <button key={item.id} className={'nav-item '+(page===item.id?'active':'')} onClick={()=>nav(item.id)}>
-          <Icon size={19}/><span>{item.id==='trainings'&&!isManager(user)?'Eğitimlerim':item.label}</span>{page===item.id&&<span className="active-indicator"/>}</button>;})}
+      <div className="workspace-tag"><span className="workspace-icon"><Activity size={18}/></span><span><strong>{manager?'Kalite Yönetimi':'Personel Alanı'}</strong><small>EgeTest Portal</small></span><ChevronDown size={15}/></div>
+      <nav className="nav">
+        {pages.filter(x=>(!x.admin||user.role==='admin')&&(!x.manage||manager)).map((item,i,list)=>{const Icon=item.icon;return <React.Fragment key={item.id}>
+          {item.section!==list[i-1]?.section&&<div className="nav-label">{item.section}</div>}
+          <button className={'nav-item '+(page===item.id?'active':'')} onClick={()=>nav(item.id)}>
+          <Icon size={19}/><span>{item.id==='trainings'&&!manager?'Eğitimlerim':item.label}</span>{page===item.id&&<span className="active-indicator"/>}</button></React.Fragment>;})}
       </nav>
-      <div className="sidebar-bottom"><div className="sidebar-help"><ShieldCheck size={19}/><strong>Güvenli saha kayıtları</strong><p>Her kontrol, ilgili personel ve yöntem sürümüyle saklanır.</p></div>
+      <div className="sidebar-bottom"><div className="sidebar-help"><ShieldCheck size={19}/><strong>İzlenebilir kayıtlar</strong><p>Her eğitim, sınav ve saha kaydı personel ve tarih bilgisiyle saklanır.</p></div>
         <div className="profile"><div className="avatar dark">{user.fullName?.slice(0,1).toUpperCase()}</div><div><strong>{user.fullName}</strong><small>{roleLabel(user.role)}</small></div><button title="Çıkış yap" className="icon-button" onClick={logout}><LogOut size={19}/></button></div></div>
     </aside>
     {mobileMenu&&<button className="mobile-shade" onClick={()=>setMobileMenu(false)} aria-label="Menüyü kapat"/>}
     <div className="main-column"><header className="topbar">
-      <div className="topbar-left"><button className="icon-button menu-toggle" onClick={()=>setMobileMenu(true)}><Menu size={22}/></button><span className="breadcrumb">LABCORE</span><ChevronRight size={15}/><strong>{page==='trainings'&&!isManager(user)?'Eğitimlerim':pages.find(p=>p.id===page)?.label}</strong></div>
+      <div className="topbar-left"><button className="icon-button menu-toggle" onClick={()=>setMobileMenu(true)}><Menu size={22}/></button><span className="breadcrumb">EgeTest</span><ChevronRight size={15}/><strong>{page==='trainings'&&!manager?'Eğitimlerim':pages.find(p=>p.id===page)?.label}</strong></div>
       <div className="topbar-right"><span className="topbar-pill"><span className="online-dot"/> Sistem aktif</span><span className="top-avatar">{user.fullName?.slice(0,1).toUpperCase()}</span></div>
     </header>
     <main className="main-content">
-      {page==='dashboard'&&<Dashboard user={user} stats={stats} methods={methods} sessions={sessions} onGo={nav} onSelectMethod={id=>{setPage('methods');setMethodId(id);}} onSelectSession={id=>{setPage('sessions');setSessionId(id);}} onStart={()=>start()}/>}
-      {page==='methods'&&(method?<MethodDetail method={method} isAdmin={user.role==='admin'} onBack={()=>setMethodId(null)}
-        onEdit={()=>setEditing(method)} onStart={()=>start(method.id)}/>:
+      {page==='dashboard'&&<>
+        {manager?<QualityDashboard key={jump.key} user={user} notify={notify} onGo={nav}
+          onOpenEmployee={id=>nav('reports',{employee:id})} onOpenTraining={id=>nav('trainings',{training:id})} onNewTraining={()=>nav('trainings',{create:true})}/>
+          :<EmployeeHome key={jump.key} user={user} notify={notify} onGo={nav} onOpenTraining={id=>nav('trainings',{training:id})}/>}
+        {!manager&&<FieldColumns methods={methods} sessions={sessions} onGo={nav} onSelectMethod={id=>{setPage('methods');setMethodId(id);}} onSelectSession={id=>{setPage('sessions');setSessionId(id);}} onStart={()=>start()}/>}
+      </>}
+      {page==='methods'&&(method?<MethodDetail method={method} isAdmin={manager} onBack={()=>setMethodId(null)}
+        onEdit={()=>setEditing(method)} onStart={()=>start(method.id)} onRequire={()=>setRequireMethod(method)}/>:
         <><SectionHeading kicker="METOT VE PROSEDÜRLER" title="Metot Kütüphanesi" description="Emisyon ve imisyon yöntemlerini keşfet, kritik noktaları öğren, adım adım ilerle."
-          action={user.role==='admin'&&<button className="btn btn-primary" onClick={()=>setEditing('new')}><Plus size={17}/> Yeni metot</button>}/>
+          action={manager&&<button className="btn btn-primary" onClick={()=>setEditing('new')}><Plus size={17}/> Yeni metot</button>}/>
           <div className="filter-bar"><div className="search-field"><Search size={18}/><input placeholder="Metot, standart veya parametre ara..." value={search} onChange={e=>setSearch(e.target.value)}/></div>
             <span className="filter-count"><SlidersHorizontal size={16}/>{filtered.length} metot</span></div>
           {filtered.length?<div className="methods-grid">{filtered.map(m=><MethodCard key={m.id} method={m} onClick={()=>setMethodId(m.id)}/>)}</div>:
@@ -362,12 +363,13 @@ export default function App(){
             <div className="session-card-footer"><span>{progress(s)}% · {s.owner_name}</span><span>{niceDate(s.updated_at)} <ArrowRight size={15}/></span></div>
           </button>)}</div>:<Empty icon={ClipboardCheck} title="Henüz saha kaydı yok" detail="Yeni kayıt oluşturarak kontrol listelerini kullanmaya başlayın."/>}
         </>)}
-      {page==='trainings'&&<TrainingsPage user={user} notify={notify}/>}
-      {page==='reports'&&isManager(user)&&<ReportsPage notify={notify}/>}
+      {page==='trainings'&&<TrainingsPage key={jump.key} user={user} notify={notify} initialSelected={jump.training} initialCreate={jump.create}/>}
+      {page==='reports'&&manager&&<ReportsPage key={jump.key} notify={notify} initialSelected={jump.employee}/>}
       {page==='users'&&user.role==='admin'&&<UsersPage users={users} currentUser={user} onAdd={reload} onUpdate={reload} notify={notify}/>}
-      <footer className="footer">© {new Date().getFullYear()} LABCORE <span>·</span> Emisyon & İmisyon Dijital El Kitabı <span className="footer-right">Taslak yöntem içerikleri · v0.1.0</span></footer>
+      <footer className="footer">© {new Date().getFullYear()} EgeTest <span>·</span> Kalite ve Eğitim Portalı <span className="footer-right">v1.0</span></footer>
     </main></div>
     {editing&&<MethodEditor key={editing==='new'?'new':editing.id} method={editing==='new'?null:editing} onClose={()=>setEditing(null)} onSaved={reload} notify={notify}/>}
+    {requireMethod&&<RequireMethodModal method={requireMethod} notify={notify} onClose={()=>setRequireMethod(null)} onDone={id=>{setRequireMethod(null);nav('trainings',{training:id});}}/>}
     {newSession&&<NewSession methods={methods} methodId={newSession==='choose'?'':newSession} onClose={()=>setNewSession(null)} onSaved={afterSession} notify={notify}/>}
     {toast&&<div className={'toast '+(toast.error?'toast-error':'')}><span>{toast.error?<TriangleAlert size={18}/>:<CheckCircle2 size={18}/>}</span>{toast.message}<button onClick={()=>setToast(null)}><X size={15}/></button></div>}
   </div>;

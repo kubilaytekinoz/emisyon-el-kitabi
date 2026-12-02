@@ -1,4 +1,6 @@
-# LABCORE — Emisyon & İmisyon Dijital Saha El Kitabı
+# EgeTest Kalite ve Eğitim Portalı
+
+(Teknik ad: LABCORE — servis, klasör ve veritabanı adları değişmedi.)
 
 Köprü ile **aynı alan adı altında ama tamamen ayrı uygulama**: LABCORE, `https://SUNUCU/rehber/` yolunda çalışır. Eski `https://SUNUCU/kopru` adresi korunur. Kullanıcı adı ve şifreyle giriş vardır; hesapları yalnızca admin oluşturur.
 
@@ -39,6 +41,9 @@ LABCORE Node servisi sadece localhost `127.0.0.1:4100` dinler. Ortak Nginx HTTPS
 - PDF ve dönüştürülmüş belgeler tarayıcı eklentisi yerine sayfa içinde (pdf.js) çizilir; Android ve iPhone dahil her cihazda tüm sayfalar görünür.
 - **Takip:** görüntüleme sayısı, sekme açıkken geçirilen süre, ilk/son erişim, tamamlama tarihi. Video içeren eğitim ancak videolar (ileri sarılmadan) %90 izlendiğinde tamamlanabilir.
 - **Sınav:** çoktan seçmeli ve doğru/yanlış sorular, geçme notu, süre sınırı (süre dolunca otomatik gönderim), deneme hakkı, soru/şık karıştırma, "önce eğitimi tamamla" kuralı. Doğru cevaplar personele gönderilmez; puanlama sunucuda yapılır. Cevaplar ara kaydedilir, bağlantı koparsa kaybolmaz. Sınav sorusu değişse de geçmiş denemeler o anki sorularla saklanır.
+- **Tekrar eğitim:** Kalite, personelde yanlış uygulama görürse eğitimi gerekçeyle yeniden atar (katılım tablosundan, personel kartından veya ana sayfadaki "Dikkat gerektirenler" listesinden). Önceki tamamlama ve sınav sonucu silinmez, personelin geçmişine yazılır; personel eğitimi baştan alır, sınava yeniden girer, deneme hakkı sıfırlanır.
+- **Metodu zorunlu kılma:** Metot kütüphanesinde "Personele zorunlu kıl" ile seçili personele metot kartı okutulur ve onaylatılır. Metoda bağlı eğitim yoksa otomatik oluşturulur; bu eğitime dosya ve sınav da eklenebilir. Kalite sorumlusu metot ekleyip düzenleyebilir.
+- **Ana sayfa:** Kalite için tamamlanma oranı, gecikenler, sınav başarısı, departman bazında durum, aksiyon listesi ve son hareketler; çalışan için sıradaki eğitimler, son tarihler, tekrar eğitim bildirimi ve sınav sonuçları.
 - **Raporlar:** personel listesi (atanan/tamamlanan/geciken, ortalama puan, toplam süre), personel eğitim kartı (yazdır/PDF), eğitim bazında katılım, tüm verinin CSV dışa aktarımı. Tüm işlemler audit kaydına yazılır.
 - **Dosyalar** web kökü dışında `UPLOAD_DIR` (varsayılan `/var/lib/labcore/uploads`) altında tutulur ve yalnızca oturum açmış, eğitimi görme yetkisi olan kullanıcıya sunulur. Büyük video yüklemesi için Nginx örneğindeki yükleme `location` bloğu eklenmelidir. `npm run backup` eğitim dosyalarını da yedekler.
 - Eski kurulumlarda kullanıcı tablosu ilk açılışta otomatik olarak `quality` rolü ve sicil/departman alanlarıyla güncellenir (veriler korunur). Yine de güncelleme öncesi yedek alın.

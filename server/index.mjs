@@ -67,6 +67,11 @@ function admin(req,res,next){
   if(req.user.role!=='admin')return fail(res,403,'Yönetici yetkisi gerekiyor.');
   next();
 }
+// Kalite sorumlusu metot kartlarını da ekleyip düzenleyebilir.
+function manager(req,res,next){
+  if(!canManage(req.user))return fail(res,403,'Kalite veya yönetici yetkisi gerekiyor.');
+  next();
+}
 function setCookie(res,token){
   res.cookie(cookieName,token,{path:'/rehber',httpOnly:true,sameSite:'lax',
     secure:production,maxAge:14*86400000});
@@ -127,7 +132,7 @@ function validatedPhases(phases){
   return phases.map(p=>({id:clean(p.id,40)||uuid(),title:clean(p.title),
     items:p.items.map(item=>clean(item,700)).filter(Boolean)}));
 }
-app.post('/rehber/api/methods',auth,admin,wrap((req,res)=>{
+app.post('/rehber/api/methods',auth,manager,wrap((req,res)=>{
   const body=req.body||{};
   if(!validateMethod(body,true))return fail(res,400,'Metot kodu, başlığı veya adımları geçersiz.');
   const id=clean(body.id,40).toUpperCase();
@@ -142,7 +147,7 @@ app.post('/rehber/api/methods',auth,admin,wrap((req,res)=>{
   })();
   res.status(201).json({ok:true});
 }));
-app.put('/rehber/api/methods/:id',auth,admin,wrap((req,res)=>{
+app.put('/rehber/api/methods/:id',auth,manager,wrap((req,res)=>{
   const body=req.body||{};
   if(!validateMethod(body))return fail(res,400,'Başlık, uyarılar ve adımların biçimi geçersiz.');
   const old=db.prepare('SELECT version FROM methods WHERE id=?').get(req.params.id);

@@ -10,7 +10,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import mammoth from 'mammoth';
-import { db, uuid, now, audit, parseJson, uploadDir } from './db.mjs';
+import { db, uuid, now, audit, parseJson, uploadDir, methodFromDb } from './db.mjs';
 
 const BASE='/rehber/api';
 const MAX_UPLOAD_MB=Number(process.env.MAX_UPLOAD_MB||1024);
@@ -172,10 +172,10 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
   // ---------- Eğitim listesi ve detay ----------
   app.get(BASE+'/trainings',auth,wrap((req,res)=>{
     const q=clean(req.query.q,100).toLocaleLowerCase('tr-TR');
-    const rows=db.prepare(`SELECT t.*,a.due_date,p.first_viewed_at,p.completed_at,p.seconds_spent,
+    const rows=db.prepare(`SELECT t.*,a.due_date,a.cycle,a.reason AS assign_reason,p.first_viewed_at,p.completed_at,p.seconds_spent,
         e.id AS exam_id,e.active AS exam_active,
-        (SELECT MAX(passed) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=@user AND x.submitted_at IS NOT NULL) AS exam_passed,
-        (SELECT MAX(score) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=@user AND x.submitted_at IS NOT NULL) AS best_score,
+        (SELECT MAX(passed) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=@user AND x.submitted_at IS NOT NULL AND x.started_at>=COALESCE(a.cycle_started_at,'')) AS exam_passed,
+        (SELECT MAX(score) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=@user AND x.submitted_at IS NOT NULL AND x.started_at>=COALESCE(a.cycle_started_at,'')) AS best_score,
         (SELECT COUNT(*) FROM training_files f WHERE f.training_id=t.id) AS file_count,
         (SELECT group_concat(DISTINCT f.kind) FROM training_files f WHERE f.training_id=t.id) AS kinds,
         (SELECT COUNT(*) FROM training_assignments z WHERE z.training_id=t.id) AS assigned_count,
@@ -192,11 +192,16 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     res.json({trainings:filtered.map(t=>({id:t.id,title:t.title,description:t.description,category:t.category,
       audience:t.audience,publishStatus:t.status,updatedAt:t.updated_at,fileCount:t.file_count,
       kinds:(t.kinds||'').split(',').filter(Boolean),hasText:!!t.body.trim(),
-      hasExam:!!t.exam_id,assigned:isAssigned(t.id,req.user.id),dueDate:t.due_date||null,
+      hasExam:!!t.exam_id,assigned:isAssigned(t.id,req.user.id),dueDate:t.due_date||null,methodId:t.method_id||null,
+      cycle:t.cycle||null,assignReason:t.assign_reason||'',
       bestScore:t.best_score??null,examPassed:!!t.exam_passed,completedAt:t.completed_at||null,
       ...trainingStatus(t),
       ...(manager?{assignedCount:t.assigned_count,completedCount:t.completed_count}:{})}))});
   }));
+  // Tekrar atamada yeni döngü başlar; önceki döngünün sınav denemeleri durum hesabına katılmaz.
+  function cycleStart(trainingId,userId){
+    return db.prepare('SELECT cycle_started_at FROM training_assignments WHERE training_id=? AND user_id=?').get(trainingId,userId)?.cycle_started_at||'';
+  }
   function isAssigned(trainingId,userId){
     return !!db.prepare('SELECT 1 FROM training_assignments WHERE training_id=? AND user_id=?').get(trainingId,userId);
   }
@@ -206,17 +211,20 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     if(!canView(req.user,t))return fail(res,404,'Eğitim bulunamadı.');
     const files=db.prepare('SELECT * FROM training_files WHERE training_id=? ORDER BY sort,created_at').all(t.id);
     const progress=db.prepare('SELECT * FROM training_progress WHERE training_id=? AND user_id=?').get(t.id,req.user.id);
-    const assignment=db.prepare('SELECT due_date FROM training_assignments WHERE training_id=? AND user_id=?').get(t.id,req.user.id);
+    const assignment=db.prepare('SELECT due_date,cycle,reason,cycle_started_at,assigned_at FROM training_assignments WHERE training_id=? AND user_id=?').get(t.id,req.user.id);
     const exam=examFor(t.id);
     const manager=canManage(req.user);
-    const attempts=exam?db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? ORDER BY started_at DESC')
-      .all(exam.id,req.user.id).map(closeExpired).map(attemptSummary):[];
+    const attempts=exam?db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? AND started_at>=? ORDER BY started_at DESC')
+      .all(exam.id,req.user.id,cycleStart(t.id,req.user.id)).map(closeExpired).map(attemptSummary):[];
+    const method=t.method_id?methodFromDb(db.prepare('SELECT * FROM methods WHERE id=?').get(t.method_id)):null;
     const out={id:t.id,title:t.title,description:t.description,category:t.category,body:t.body,
       audience:t.audience,status:t.status,createdAt:t.created_at,updatedAt:t.updated_at,
       files:files.map(fileOut),progress:progressOut(progress),assigned:!!assignment,dueDate:assignment?.due_date||null,
+      methodId:t.method_id||null,method,
+      cycle:assignment?.cycle||null,assignReason:assignment?.reason||'',reassignedAt:assignment?.cycle>1?assignment.cycle_started_at:null,
       exam:manager?fullExam(exam):(exam?.active?publicExam(exam):null),attempts};
     if(manager){
-      out.assignments=db.prepare(`SELECT a.user_id AS userId,a.due_date AS dueDate,a.assigned_at AS assignedAt
+      out.assignments=db.prepare(`SELECT a.user_id AS userId,a.due_date AS dueDate,a.assigned_at AS assignedAt,a.cycle
         FROM training_assignments a WHERE a.training_id=?`).all(t.id);
     }
     res.json({training:out});
@@ -228,15 +236,17 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     if(!title)throw httpError(400,'Eğitim başlığı gerekli.');
     const audience=body?.audience==='all'?'all':'assigned';
     const status=['draft','published','archived'].includes(body?.status)?body.status:'draft';
-    return {title,description:clean(body?.description,2000),category:clean(body?.category,80),
+    const methodId=clean(body?.methodId,40)||null;
+    if(methodId&&!db.prepare('SELECT 1 FROM methods WHERE id=?').get(methodId))throw httpError(400,'Bağlı metot bulunamadı.');
+    return {methodId,title,description:clean(body?.description,2000),category:clean(body?.category,80),
       body:typeof body?.body==='string'?body.body.slice(0,100000):'',audience,status};
   }
   app.post(BASE+'/trainings',auth,manage,wrap((req,res)=>{
     const t=readTraining(req.body);
     const id=uuid(),ts=now();
     db.transaction(()=>{
-      db.prepare('INSERT INTO trainings(id,title,description,category,body,audience,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-        .run(id,t.title,t.description,t.category,t.body,t.audience,t.status,req.user.id,ts,ts);
+      db.prepare('INSERT INTO trainings(id,title,description,category,body,audience,status,created_by,created_at,updated_at,method_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id,t.title,t.description,t.category,t.body,t.audience,t.status,req.user.id,ts,ts,t.methodId);
       audit(req.user.id,'training.create',id,{title:t.title});
     })();
     res.status(201).json({id});
@@ -246,8 +256,8 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     if(!old)return fail(res,404,'Eğitim bulunamadı.');
     const t=readTraining(req.body);
     db.transaction(()=>{
-      db.prepare('UPDATE trainings SET title=?,description=?,category=?,body=?,audience=?,status=?,updated_at=? WHERE id=?')
-        .run(t.title,t.description,t.category,t.body,t.audience,t.status,now(),old.id);
+      db.prepare('UPDATE trainings SET title=?,description=?,category=?,body=?,audience=?,status=?,method_id=?,updated_at=? WHERE id=?')
+        .run(t.title,t.description,t.category,t.body,t.audience,t.status,t.methodId,now(),old.id);
       audit(req.user.id,'training.update',old.id,{status:t.status});
     })();
     res.json({ok:true});
@@ -440,8 +450,8 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     if(!raw||!canView(req.user,t))return fail(res,404,'Sınav bulunamadı.');
     if(!raw.active)return fail(res,409,'Bu sınav şu anda kapalı.');
     const exam={...raw,questions:parseJson(raw.questions,[])};
-    const attempts=db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? ORDER BY started_at DESC')
-      .all(exam.id,req.user.id).map(closeExpired);
+    const attempts=db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? AND started_at>=? ORDER BY started_at DESC')
+      .all(exam.id,req.user.id,cycleStart(t.id,req.user.id)).map(closeExpired);
     const open=attempts.find(a=>!a.submitted_at);
     if(open)return res.json({attempt:attemptForUser(open,req.user,exam)});
     if(exam.max_attempts&&attempts.length>=exam.max_attempts)
@@ -496,16 +506,96 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     res.json({attempt:attemptForUser(db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(a.id),req.user,exam)});
   }));
 
+  // ---------- Atama / tekrar atama ----------
+  // restart=true: kişi eğitimi daha önce almış olsa bile yeni döngü başlar. Önceki tamamlama ve
+  // sınav sonucu assignment_history tablosuna yazılır (silinmez), personel eğitimi ve sınavı yeniden yapar.
+  function assignUsers(trainingId,userIds,{dueDate,reason,restart},actor){
+    const ts=now();let created=0,restarted=0,updated=0;
+    const exam=db.prepare('SELECT id FROM exams WHERE training_id=? AND active=1').get(trainingId);
+    for(const userId of userIds){
+      const a=db.prepare('SELECT * FROM training_assignments WHERE training_id=? AND user_id=?').get(trainingId,userId);
+      const p=db.prepare('SELECT * FROM training_progress WHERE training_id=? AND user_id=?').get(trainingId,userId);
+      if(a&&!restart){
+        db.prepare('UPDATE training_assignments SET due_date=?,reason=CASE WHEN ?<>\'\' THEN ? ELSE reason END WHERE training_id=? AND user_id=?')
+          .run(dueDate,reason,reason,trainingId,userId);updated++;continue;
+      }
+      if(a||p){
+        const start=a?.cycle_started_at||'';
+        const best=exam?db.prepare('SELECT MAX(score) AS s,MAX(passed) AS p FROM exam_attempts WHERE exam_id=? AND user_id=? AND submitted_at IS NOT NULL AND started_at>=?')
+          .get(exam.id,userId,start):null;
+        db.prepare('INSERT INTO assignment_history(id,training_id,user_id,cycle,assigned_at,due_date,reason,completed_at,view_count,seconds_spent,best_score,passed,closed_at,closed_by,next_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(uuid(),trainingId,userId,a?.cycle||0,a?.cycle_started_at||a?.assigned_at||p?.first_viewed_at||null,a?.due_date||null,a?.reason||'',
+            p?.completed_at||null,p?.view_count||0,p?.seconds_spent||0,best?.s??null,best?.p??null,ts,actor,reason);
+        db.prepare('DELETE FROM training_progress WHERE training_id=? AND user_id=?').run(trainingId,userId);
+        if(exam)db.prepare("UPDATE exam_attempts SET submitted_at=?,answers=answers,score=COALESCE(score,0),correct_count=COALESCE(correct_count,0),total=COALESCE(total,0),passed=COALESCE(passed,0) WHERE exam_id=? AND user_id=? AND submitted_at IS NULL")
+          .run(ts,exam.id,userId);
+      }
+      if(a){
+        db.prepare('UPDATE training_assignments SET cycle=cycle+1,cycle_started_at=?,due_date=?,reason=?,assigned_by=?,assigned_at=? WHERE training_id=? AND user_id=?')
+          .run(ts,dueDate,reason,actor,ts,trainingId,userId);restarted++;
+      }else{
+        db.prepare('INSERT INTO training_assignments(training_id,user_id,due_date,assigned_by,assigned_at,cycle,cycle_started_at,reason) VALUES(?,?,?,?,?,?,?,?)')
+          .run(trainingId,userId,dueDate,actor,ts,p?2:1,ts,reason);p?restarted++:created++;
+      }
+    }
+    return {created,restarted,updated};
+  }
+  function readAssignBody(body){
+    const userIds=body?.userIds;
+    if(!Array.isArray(userIds)||!userIds.length||userIds.length>5000||userIds.some(x=>typeof x!=='string'))throw httpError(400,'Personel seçin.');
+    const known=new Set(db.prepare('SELECT id FROM users WHERE active=1').all().map(u=>u.id));
+    if(userIds.some(id=>!known.has(id)))throw httpError(400,'Bilinmeyen veya pasif kullanıcı.');
+    const dueDate=body.dueDate||null;
+    if(dueDate&&!validDate(dueDate))throw httpError(400,'Son tarih geçersiz.');
+    return {userIds:[...new Set(userIds)],dueDate,reason:clean(body.reason,500),restart:body.restart===true};
+  }
+  app.post(BASE+'/trainings/:id/assign',auth,manage,wrap((req,res)=>{
+    const t=loadTraining(req.params.id);
+    if(!t||t.status==='archived')return fail(res,404,'Eğitim bulunamadı veya arşivde.');
+    const input=readAssignBody(req.body);
+    if(input.restart&&!input.reason)return fail(res,400,'Tekrar atama için gerekçe yazın.');
+    const result=db.transaction(()=>{
+      const r=assignUsers(t.id,input.userIds,input,req.user.id);
+      if(t.status==='draft')db.prepare("UPDATE trainings SET status='published',updated_at=? WHERE id=?").run(now(),t.id);
+      audit(req.user.id,input.restart?'training.reassign':'training.assign',t.id,{...r,reason:input.reason});
+      return r;
+    })();
+    res.json({ok:true,...result});
+  }));
+  // Metodu seçili personele zorunlu kılar: metoda bağlı eğitim yoksa oluşturulur, varsa yeni döngü başlatılır.
+  app.post(BASE+'/methods/:id/require',auth,manage,wrap((req,res)=>{
+    const m=db.prepare('SELECT * FROM methods WHERE id=?').get(req.params.id);
+    if(!m)return fail(res,404,'Metot bulunamadı.');
+    const input=readAssignBody(req.body);
+    const result=db.transaction(()=>{
+      let t=db.prepare("SELECT * FROM trainings WHERE method_id=? AND status!='archived' ORDER BY created_at LIMIT 1").get(m.id);
+      let createdTraining=false;
+      if(!t){
+        const id=uuid(),ts=now();
+        db.prepare("INSERT INTO trainings(id,title,description,category,body,audience,status,created_by,created_at,updated_at,method_id) VALUES(?,?,?,?,?,'assigned','published',?,?,?,?)")
+          .run(id,m.id+' · '+m.title+' — Metot Eğitimi',m.standard||'','Metot',
+            'Bu eğitim, '+m.id+' metodunun uygulama adımlarını, kritik noktalarını ve durdurma koşullarını kapsar. Metot kartını sonuna kadar okuyun ve "Metodu okudum, anladım" ile onaylayın.',
+            req.user.id,ts,ts,m.id);
+        t=loadTraining(id);createdTraining=true;
+      }else if(t.status==='draft')db.prepare("UPDATE trainings SET status='published' WHERE id=?").run(t.id);
+      const r=assignUsers(t.id,input.userIds,{...input,restart:true,reason:input.reason||'Metot zorunlu kılındı'},req.user.id);
+      audit(req.user.id,'method.require',m.id,{trainingId:t.id,...r});
+      return {trainingId:t.id,createdTraining,...r};
+    })();
+    res.json({ok:true,...result});
+  }));
+
   // ---------- Kalite raporları ----------
   const reportRows=(where,params)=>db.prepare(`
     SELECT u.id AS user_id,u.full_name,u.username,u.employee_no,u.department,u.role,u.active,
       t.id AS training_id,t.title,t.category,t.status AS training_status,
       a.due_date,a.assigned_at,p.view_count,p.seconds_spent,p.first_viewed_at,p.last_viewed_at,p.completed_at,
       e.id AS exam_id,
-      (SELECT COUNT(*) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL) AS attempt_count,
-      (SELECT MAX(score) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL) AS best_score,
-      (SELECT MAX(passed) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL) AS exam_passed,
-      (SELECT MAX(submitted_at) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id) AS last_exam_at
+      (SELECT COUNT(*) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL AND x.started_at>=COALESCE(a.cycle_started_at,'')) AS attempt_count,
+      (SELECT MAX(score) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL AND x.started_at>=COALESCE(a.cycle_started_at,'')) AS best_score,
+      (SELECT MAX(passed) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL AND x.started_at>=COALESCE(a.cycle_started_at,'')) AS exam_passed,
+      (SELECT MAX(submitted_at) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id) AS last_exam_at,
+      a.cycle,a.reason AS assign_reason,t.method_id
     FROM users u CROSS JOIN trainings t
     LEFT JOIN training_assignments a ON a.training_id=t.id AND a.user_id=u.id
     LEFT JOIN training_progress p ON p.training_id=t.id AND p.user_id=u.id
@@ -517,7 +607,66 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     assigned:!!r.assigned_at,dueDate:r.due_date,viewCount:r.view_count||0,secondsSpent:r.seconds_spent||0,
     firstViewedAt:r.first_viewed_at,lastViewedAt:r.last_viewed_at,completedAt:r.completed_at,
     hasExam:!!r.exam_id,attemptCount:r.attempt_count||0,bestScore:r.best_score??null,
-    examPassed:r.exam_id?!!r.exam_passed:null,lastExamAt:r.last_exam_at,status:r.status,overdue:r.overdue});
+    examPassed:r.exam_id?!!r.exam_passed:null,lastExamAt:r.last_exam_at,status:r.status,overdue:r.overdue,
+    cycle:r.cycle||null,assignReason:r.assign_reason||'',methodId:r.method_id||null});
+
+  // ---------- Ana sayfa paneli ----------
+  app.get(BASE+'/dashboard',auth,wrap((req,res)=>{
+    const myRows=reportRows('u.id=@id',{id:req.user.id}).map(rowOut);
+    const open=db.prepare(`SELECT t.id FROM trainings t WHERE t.status='published' AND t.audience='all'
+      AND NOT EXISTS(SELECT 1 FROM training_progress p WHERE p.training_id=t.id AND p.user_id=@u AND p.completed_at IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM training_assignments a WHERE a.training_id=t.id AND a.user_id=@u)`).all({u:req.user.id}).length;
+    const mine=myRows.filter(r=>r.assigned);
+    const results=db.prepare(`SELECT x.score,x.passed,x.submitted_at,t.title,t.id AS training_id FROM exam_attempts x JOIN exams e ON e.id=x.exam_id
+      JOIN trainings t ON t.id=e.training_id WHERE x.user_id=? AND x.submitted_at IS NOT NULL ORDER BY x.submitted_at DESC LIMIT 5`).all(req.user.id);
+    const out={me:{
+      total:mine.length,completed:mine.filter(r=>r.status==='completed').length,overdue:mine.filter(r=>r.overdue).length,
+      openAll:open,
+      upcoming:mine.filter(r=>r.status!=='completed').sort((a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999')).slice(0,6)
+        .map(r=>({trainingId:r.trainingId,title:r.title,category:r.category,dueDate:r.dueDate,status:r.status,overdue:r.overdue,
+          cycle:r.cycle,assignReason:r.assignReason,methodId:r.methodId})),
+      results:results.map(r=>({trainingId:r.training_id,title:r.title,score:r.score,passed:!!r.passed,submittedAt:r.submitted_at}))}};
+    if(canManage(req.user)){
+      const rows=reportRows("t.status!='archived' AND u.active=1 AND u.role!='admin'",{}).map(rowOut).filter(r=>r.assigned);
+      const people=db.prepare("SELECT COUNT(*) AS n FROM users WHERE active=1 AND role!='admin'").get().n;
+      const tried=rows.filter(r=>r.hasExam&&r.attemptCount);
+      const scored=rows.filter(r=>r.bestScore!==null);
+      const depts=new Map();
+      for(const r of rows){const d=r.department||'Departmansız';const x=depts.get(d)||{name:d,total:0,completed:0,overdue:0};
+        x.total++;if(r.status==='completed')x.completed++;if(r.overdue)x.overdue++;depts.set(d,x);}
+      const attention=[];
+      for(const r of rows){
+        const base={userId:r.userId,fullName:r.fullName,department:r.department,trainingId:r.trainingId,title:r.title,dueDate:r.dueDate};
+        if(r.overdue)attention.push({...base,kind:'overdue',date:r.dueDate});
+        else if(r.hasExam&&r.attemptCount&&!r.examPassed)attention.push({...base,kind:'failed',date:r.lastExamAt,score:r.bestScore});
+        else if(r.status==='exam_pending')attention.push({...base,kind:'exam_pending',date:r.completedAt});
+      }
+      const order={overdue:0,failed:1,exam_pending:2};
+      attention.sort((a,b)=>order[a.kind]-order[b.kind]||String(a.date).localeCompare(String(b.date)));
+      const activity=db.prepare(`
+        SELECT * FROM (
+          SELECT p.completed_at AS at,'complete' AS kind,u.full_name AS who,t.title,t.id AS training_id,NULL AS score,NULL AS passed,'' AS reason
+            FROM training_progress p JOIN users u ON u.id=p.user_id JOIN trainings t ON t.id=p.training_id WHERE p.completed_at IS NOT NULL
+          UNION ALL
+          SELECT x.submitted_at,'exam',u.full_name,t.title,t.id,x.score,x.passed,'' FROM exam_attempts x JOIN users u ON u.id=x.user_id
+            JOIN exams e ON e.id=x.exam_id JOIN trainings t ON t.id=e.training_id WHERE x.submitted_at IS NOT NULL
+          UNION ALL
+          SELECT a.assigned_at,CASE WHEN a.cycle>1 THEN 'reassign' ELSE 'assign' END,u.full_name,t.title,t.id,NULL,NULL,a.reason
+            FROM training_assignments a JOIN users u ON u.id=a.user_id JOIN trainings t ON t.id=a.training_id
+        ) ORDER BY at DESC LIMIT 12`).all();
+      out.quality={kpi:{people,assignments:rows.length,completed:rows.filter(r=>r.status==='completed').length,
+        overdue:rows.filter(r=>r.overdue).length,passRate:tried.length?Math.round(tried.filter(r=>r.examPassed).length/tried.length*100):null,
+        averageScore:scored.length?Math.round(scored.reduce((n,r)=>n+r.bestScore,0)/scored.length):null,
+        retraining:rows.filter(r=>(r.cycle||1)>1&&r.status!=='completed').length,
+        published:db.prepare("SELECT COUNT(*) AS n FROM trainings WHERE status='published'").get().n,
+        drafts:db.prepare("SELECT COUNT(*) AS n FROM trainings WHERE status='draft'").get().n},
+        departments:[...depts.values()].sort((a,b)=>a.name.localeCompare(b.name,'tr')),
+        attention:attention.slice(0,12),attentionTotal:attention.length,
+        activity:activity.map(a=>({at:a.at,kind:a.kind,who:a.who,title:a.title,trainingId:a.training_id,score:a.score,
+          passed:a.passed===null?null:!!a.passed,reason:a.reason}))};
+    }
+    res.json(out);
+  }));
 
   app.get(BASE+'/reports/employees',auth,manage,wrap((req,res)=>{
     const users=db.prepare('SELECT id,username,full_name,employee_no,department,role,active FROM users ORDER BY full_name').all();
@@ -550,6 +699,11 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     res.json({employee:{id:u.id,username:u.username,fullName:u.full_name,employeeNo:u.employee_no,
       department:u.department,role:u.role,active:!!u.active},
       trainings:reportRows('u.id=@id',{id:u.id}).map(rowOut),
+      history:db.prepare(`SELECT h.*,t.title,c.full_name AS closed_by_name FROM assignment_history h JOIN trainings t ON t.id=h.training_id
+        LEFT JOIN users c ON c.id=h.closed_by WHERE h.user_id=? ORDER BY h.closed_at DESC`).all(u.id).map(h=>({id:h.id,trainingId:h.training_id,
+        title:h.title,cycle:h.cycle,assignedAt:h.assigned_at,dueDate:h.due_date,completedAt:h.completed_at,viewCount:h.view_count,
+        secondsSpent:h.seconds_spent,bestScore:h.best_score,passed:h.passed===null?null:!!h.passed,closedAt:h.closed_at,
+        closedBy:h.closed_by_name,nextReason:h.next_reason})),
       attempts:attempts.map(a=>({...attemptSummary(a),trainingId:a.training_id,trainingTitle:a.training_title}))});
   }));
   app.get(BASE+'/reports/trainings/:id',auth,manage,wrap((req,res)=>{

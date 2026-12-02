@@ -175,6 +175,49 @@ test('Eğitim ve sınav: eski şema taşıma, atama, dosya, ilerleme, sınav, ra
     assert.match(csv.data,/İSG Temel Eğitimi/);
     assert.match(csv.data,/Geçti/);
     assert.equal((await request('GET','/reports/trainings/'+tid,null,quality)).data.rows.length,1);
+
+    // Tekrar eğitim: kalite yanlışlık görünce eğitimi gerekçeyle yeniden atar; eski sonuç geçmişte kalır.
+    assert.equal((await request('POST','/trainings/'+tid+'/assign',{userIds:[p1.id],restart:true,reason:'x'},staff)).status,403);
+    assert.equal((await request('POST','/trainings/'+tid+'/assign',{userIds:[p1.id],restart:true},quality)).status,400,'gerekçe zorunlu');
+    const re=await request('POST','/trainings/'+tid+'/assign',{userIds:[p1.id],restart:true,dueDate:'2099-01-01',reason:'Sahada baret kullanılmadığı gözlendi'},quality);
+    assert.equal(re.status,200,JSON.stringify(re.data));
+    assert.equal(re.data.restarted,1);
+    const after=(await request('GET','/trainings',null,staff)).data.trainings.find(t=>t.id===tid);
+    assert.equal(after.status,'not_started');
+    assert.equal(after.cycle,2);
+    assert.equal(after.assignReason,'Sahada baret kullanılmadığı gözlendi');
+    assert.equal(after.examPassed,false,'önceki döngünün sınavı sayılmamalı');
+    const card=(await request('GET','/reports/employees/'+p1.id,null,quality)).data;
+    assert.equal(card.history.length,1);
+    assert.equal(card.history[0].bestScore,100);
+    assert.equal(card.history[0].passed,true);
+    assert.equal(card.attempts.length,2,'eski denemeler silinmez');
+    assert.equal((await request('POST','/exams/'+detail.exam.id+'/attempts',{},staff)).status,409,'yeniden tamamlamadan sınav açılmaz');
+    await request('POST','/trainings/'+tid+'/progress',{open:true,complete:true},staff);
+    assert.equal((await request('POST','/exams/'+detail.exam.id+'/attempts',{},staff)).status,201,'yeni döngüde sınava yeniden girer');
+
+    // Kalite metot düzenleyebilir ve metodu personele zorunlu kılabilir.
+    const methods=(await request('GET','/methods',null,quality)).data.methods;
+    const k=methods[0];
+    assert.equal((await request('PUT','/methods/'+k.id,{...k,summary:'Kalite revizyonu'},quality)).status,200);
+    assert.equal((await request('PUT','/methods/'+k.id,{...k},staff)).status,403);
+    const req1=await request('POST','/methods/'+k.id+'/require',{userIds:[p1.id,p2.id],dueDate:'2099-02-01',reason:'Metot revize edildi'},quality);
+    assert.equal(req1.status,200,JSON.stringify(req1.data));
+    assert.equal(req1.data.createdTraining,true);
+    const req2=await request('POST','/methods/'+k.id+'/require',{userIds:[p1.id]},quality);
+    assert.equal(req2.data.trainingId,req1.data.trainingId,'aynı metot eğitimi yeniden kullanılır');
+    assert.equal(req2.data.restarted,1);
+    const mt=(await request('GET','/trainings/'+req1.data.trainingId,null,staff)).data.training;
+    assert.equal(mt.methodId,k.id);
+    assert.ok(mt.method.phases.length>0);
+    assert.equal(mt.cycle,2);
+
+    const dashQ=(await request('GET','/dashboard',null,quality)).data;
+    assert.ok(dashQ.quality.kpi.assignments>=3);
+    assert.ok(Array.isArray(dashQ.quality.activity)&&dashQ.quality.activity.length>0);
+    const dashS=(await request('GET','/dashboard',null,staff)).data;
+    assert.equal(dashS.quality,undefined);
+    assert.ok(dashS.me.upcoming.length>=1);
     void p2;
   }finally{
     if(server.exitCode===null){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r));}

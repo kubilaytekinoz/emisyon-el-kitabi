@@ -7,7 +7,7 @@ import './demo.css';
 import { setDemoUser } from './mockApi.js';
 
 const ROLES=[
-  {id:'u-mehmet',label:'Çalışan',who:'Mehmet Demir'},
+  {id:'u-burak',label:'Çalışan',who:'Burak Arslan'},
   {id:'u-kalite',label:'Kalite',who:'Ayşe Yılmaz'},
   {id:'u-admin',label:'Yönetici',who:'Sistem Yöneticisi'}
 ];

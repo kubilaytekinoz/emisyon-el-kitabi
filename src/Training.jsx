@@ -1,6 +1,6 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {
-  ArrowDown,ArrowLeft,ArrowRight,ArrowUp,Award,BarChart3,CheckCircle2,ChevronLeft,ChevronRight,
+  ArrowDown,ArrowLeft,ArrowRight,ArrowUp,Award,BarChart3,BookOpen,CheckCircle2,ChevronLeft,ChevronRight,RotateCcw,ShieldCheck,
   CircleX,Clock3,Download,ExternalLink,FileText,GraduationCap,ListChecks,Pencil,Plus,Presentation,
   Save,Search,Timer,Trash2,TriangleAlert,Upload,UserCheck,Users,Video,X
 } from 'lucide-react';
@@ -100,13 +100,13 @@ function OfficeViewer({file,trainingId,manager,notify,onChanged}){
 }
 
 // ---------------- Eğitim listesi ----------------
-export function TrainingsPage({user,notify,initialFilter}){
+export function TrainingsPage({user,notify,initialFilter,initialSelected,initialCreate}){
   const manager=canManage(user);
   const [trainings,setTrainings]=useState(null);
   const [search,setSearch]=useState('');
   const [filter,setFilter]=useState(initialFilter||'all');
-  const [selected,setSelected]=useState(null);
-  const [creating,setCreating]=useState(false);
+  const [selected,setSelected]=useState(initialSelected||null);
+  const [creating,setCreating]=useState(!!initialCreate);
   const load=useCallback(()=>api('/trainings').then(r=>setTrainings(r.trainings)).catch(e=>notify(e.message,true)),[]);
   useEffect(()=>{load();},[load]);
   const filters=manager
@@ -139,7 +139,8 @@ export function TrainingsPage({user,notify,initialFilter}){
         <span className="method-code">{t.category||'Genel'}{t.dueDate&&' · Son tarih '+niceDate(t.dueDate)}</span>
         <h3>{t.title}</h3>
         <p>{t.description||'Açıklama yok.'}</p>
-        <div className="kind-tags">{t.hasText&&<span><FileText size={12}/> Metin</span>}
+        {!manager&&t.cycle>1&&t.status!=='completed'&&<div className="retrain-strip"><RotateCcw size={13}/> Tekrar atandı{t.assignReason&&': '+t.assignReason}</div>}
+        <div className="kind-tags">{t.methodId&&<span className="kind-method"><BookOpen size={12}/> Metot {t.methodId}</span>}{t.hasText&&<span><FileText size={12}/> Metin</span>}
           {t.kinds.map(k=>{const I=KIND_ICON[k]||FileText;return <span key={k}><I size={12}/> {KIND_LABEL[k]}</span>;})}
           {t.hasExam&&<span><ListChecks size={12}/> Sınav</span>}</div>
         <div className="method-footer">{manager
@@ -226,7 +227,10 @@ function TrainingView({id,user,notify,onBack}){
     {tab==='report'?<TrainingReport id={id} notify={notify}/>:
     <div className="detail-layout"><div className="detail-main stack">
       {!t.body.trim()&&!t.files.length&&<Empty icon={FileText} title="İçerik eklenmemiş" detail={manager?'Düzenle butonundan metin veya dosya ekleyin.':'Kalite birimi içerik eklediğinde burada görünecek.'}/>}
+      {t.cycle>1&&t.reassignedAt&&!completed&&<div className="retrain-banner"><RotateCcw size={20}/><div><strong>Bu eğitim kalite birimi tarafından tekrar atandı</strong>
+        <p>{niceDate(t.reassignedAt)}{t.assignReason&&' · Gerekçe: '+t.assignReason}. Eğitimi baştan tamamlayıp sınava yeniden girmeniz gerekiyor; önceki sonucunuz kayıtlarda saklanır.</p></div></div>}
       {t.body.trim()&&<section className="panel padded"><RichText text={t.body}/></section>}
+      {t.method&&<MethodContent method={t.method}/>}
       {videos.map(v=><section className="panel media-panel" key={v.id}><div className="media-title"><Video size={17}/> {v.name}{videoOk[v.id]&&<Pill tone="green">İzlendi</Pill>}</div>
         <VideoPlayer file={v} onProgress={p=>{position.current=Math.max(position.current,p);}} onWatched={()=>setVideoOk(s=>({...s,[v.id]:true}))}/></section>)}
       {images.length>0&&<section className="panel media-panel"><div className="media-title"><Presentation size={17}/> Slaytlar</div><SlideViewer files={images}/></section>}
@@ -243,7 +247,7 @@ function TrainingView({id,user,notify,onBack}){
         <div className="mini-stats"><div><small>Görüntüleme</small><strong>{t.progress?.viewCount||1}</strong></div><div><small>Süre</small><strong>{duration(t.progress?.secondsSpent)}</strong></div></div>
         {!track?<p className="hint-text">Önizleme modu: bu eğitim size atanmadığı için ilerlemeniz kaydedilmez. Personelin durumunu "Katılım durumu" sekmesinde görebilirsiniz.</p>:completed?<p className="ok-text"><CheckCircle2 size={15}/> {niceDateTime(t.progress.completedAt)} tarihinde tamamlandı.</p>:<>
           {videos.length>0&&!videosWatched&&<p className="hint-text">Tamamlamak için videoları sonuna kadar izleyin.</p>}
-          <button className="btn btn-primary btn-wide" disabled={videos.length>0&&!videosWatched} onClick={complete}><CheckCircle2 size={16}/> Eğitimi okudum / izledim</button></>}
+          <button className="btn btn-primary btn-wide" disabled={videos.length>0&&!videosWatched} onClick={complete}><CheckCircle2 size={16}/> {t.methodId?'Metodu okudum, anladım':'Eğitimi okudum / izledim'}</button></>}
       </div>
       {exam&&<div className="aside-panel exam-aside"><div className="aside-heading"><ListChecks size={20}/><h3>{exam.title}</h3></div>
         <ul className="exam-facts"><li>{exam.questionCount} soru</li><li>Geçme notu: {exam.passScore}</li>
@@ -354,7 +358,9 @@ function ExamResult({attempt,onExit,inline=false}){
 
 // ---------------- Eğitim düzenleyici ----------------
 function TrainingEditor({training,onClose,onSaved,onFilesChanged,notify}){
-  const [draft,setDraft]=useState({title:training?.title||'',description:training?.description||'',category:training?.category||'',
+  const [methods,setMethods]=useState([]);
+  useEffect(()=>{api('/methods').then(r=>setMethods(r.methods)).catch(()=>{});},[]);
+  const [draft,setDraft]=useState({methodId:training?.methodId||'',title:training?.title||'',description:training?.description||'',category:training?.category||'',
     body:training?.body||'',audience:training?.audience||'assigned',status:training?.status||'draft'});
   const [busy,setBusy]=useState(false);
   const [files,setFiles]=useState(training?.files||[]);
@@ -403,6 +409,8 @@ function TrainingEditor({training,onClose,onSaved,onFilesChanged,notify}){
       <div className="form-grid"><label className="field-label">Kategori<input list="training-cats" value={draft.category} onChange={e=>set('category',e.target.value)} placeholder="İSG, Kalite, Metot..."/>
         <datalist id="training-cats"><option>İSG</option><option>Kalite</option><option>Metot</option><option>Cihaz</option><option>Oryantasyon</option></datalist></label>
         <label className="field-label">Durum<select value={draft.status} onChange={e=>set('status',e.target.value)}><option value="draft">Taslak (personel görmez)</option><option value="published">Yayında</option><option value="archived">Arşiv</option></select></label></div>
+      <label className="field-label">Bağlı metot <small>İsteğe bağlı · metot kartı eğitimin içinde gösterilir</small><select value={draft.methodId} onChange={e=>set('methodId',e.target.value)}>
+        <option value="">Metot bağlama</option>{methods.map(m=><option key={m.id} value={m.id}>{m.id} · {m.title}</option>)}</select></label>
       <label className="field-label">Kimler görebilir<select value={draft.audience} onChange={e=>set('audience',e.target.value)}><option value="assigned">Sadece atanan personel</option><option value="all">Tüm personel</option></select></label>
       <label className="field-label">Kısa açıklama<textarea rows={2} value={draft.description} onChange={e=>set('description',e.target.value)}/></label>
       <label className="field-label">Eğitim metni <small>İsteğe bağlı · "# " başlık, "- " madde işareti</small><textarea rows={10} value={draft.body} onChange={e=>set('body',e.target.value)} placeholder={'# Amaç\nBu eğitimin amacı...\n\n- Madde 1\n- Madde 2'}/></label>
@@ -509,23 +517,33 @@ function ReportTable({rows,columns,onRow,empty='Kayıt yok.'}){
 const examCell=r=>!r.hasExam?'—':r.examPassed?<Pill tone="green">Geçti · {r.bestScore}</Pill>:r.attemptCount?<Pill tone="red">Kaldı · {r.bestScore}</Pill>:<Pill>Girmedi</Pill>;
 function TrainingReport({id,notify}){
   const [data,setData]=useState(null);
-  useEffect(()=>{api('/reports/trainings/'+id).then(setData).catch(e=>notify(e.message,true));},[id]);
+  const [picked,setPicked]=useState(new Set());
+  const [retrain,setRetrain]=useState(null);
+  const load=()=>api('/reports/trainings/'+id).then(setData).catch(e=>notify(e.message,true));
+  useEffect(()=>{load();},[id]);
   if(!data)return <div className="spinner center-spinner"/>;
   const done=data.rows.filter(r=>r.status==='completed').length;
-  return <section className="panel"><div className="panel-header"><div><span className="eyebrow">KATILIM</span><h2>{done} / {data.rows.length} personel tamamladı</h2></div></div>
+  const toggle=uid=>setPicked(p=>{const n=new Set(p);n.has(uid)?n.delete(uid):n.add(uid);return n;});
+  const people=ids=>data.rows.filter(r=>ids.includes(r.userId)).map(r=>({id:r.userId,fullName:r.fullName}));
+  return <section className="panel"><div className="panel-header"><div><span className="eyebrow">KATILIM</span><h2>{done} / {data.rows.length} personel tamamladı</h2></div>
+      {picked.size>0&&<button className="btn btn-primary btn-small" onClick={()=>setRetrain(people([...picked]))}><RotateCcw size={14}/> Seçilenlere tekrar ata ({picked.size})</button>}</div>
     <ReportTable rows={data.rows} empty="Henüz atama veya görüntüleme yok." columns={[
-      {label:'Personel',render:r=><><strong>{r.fullName}</strong><small className="cell-sub">{[r.employeeNo,r.department].filter(Boolean).join(' · ')}</small></>},
+      {label:'',render:r=><input type="checkbox" className="row-check" aria-label={r.fullName+' seç'} checked={picked.has(r.userId)} onChange={()=>toggle(r.userId)}/>},
+      {label:'Personel',render:r=><><strong>{r.fullName}</strong><small className="cell-sub">{[r.employeeNo,r.department].filter(Boolean).join(' · ')}{r.cycle>1&&' · '+r.cycle+'. atama'}</small></>},
       {label:'Durum',render:r=><StatusPill status={r.status} overdue={r.overdue}/>},
       {label:'Son tarih',render:r=>niceDate(r.dueDate)},
       {label:'Görüntüleme',render:r=>r.viewCount},
       {label:'Süre',render:r=>duration(r.secondsSpent)},
       {label:'Son erişim',render:r=>niceDateTime(r.lastViewedAt)},
-      {label:'Sınav',render:examCell}]}/></section>;
+      {label:'Sınav',render:examCell},
+      {label:'İşlem',render:r=><button className="mini-button" onClick={()=>setRetrain(people([r.userId]))}><RotateCcw size={12}/> Tekrar ata</button>}]}/>
+    {retrain&&<RetrainModal training={data.training} users={retrain} notify={notify} onClose={()=>setRetrain(null)} onDone={()=>{setRetrain(null);setPicked(new Set());load();}}/>}
+  </section>;
 }
-export function ReportsPage({notify}){
+export function ReportsPage({notify,initialSelected}){
   const [list,setList]=useState(null);
   const [q,setQ]=useState('');const [dept,setDept]=useState('');
-  const [selected,setSelected]=useState(null);
+  const [selected,setSelected]=useState(initialSelected||null);
   useEffect(()=>{api('/reports/employees').then(r=>setList(r.employees)).catch(e=>notify(e.message,true));},[]);
   if(selected)return <EmployeeReport id={selected} notify={notify} onBack={()=>setSelected(null)}/>;
   const people=(list||[]).filter(u=>u.active&&u.role!=='admin');
@@ -560,7 +578,9 @@ export function ReportsPage({notify}){
 }
 function EmployeeReport({id,notify,onBack}){
   const [data,setData]=useState(null);const [attempt,setAttempt]=useState(null);
-  useEffect(()=>{api('/reports/employees/'+id).then(setData).catch(e=>notify(e.message,true));},[id]);
+  const [retrain,setRetrain]=useState(null);const [assign,setAssign]=useState(false);
+  const load=()=>api('/reports/employees/'+id).then(setData).catch(e=>notify(e.message,true));
+  useEffect(()=>{load();},[id]);
   if(!data)return <div className="spinner center-spinner"/>;
   const e=data.employee;
   const openAttempt=async a=>{try{setAttempt((await api('/attempts/'+a.id)).attempt);}catch(err){notify(err.message,true);}};
@@ -568,17 +588,26 @@ function EmployeeReport({id,notify,onBack}){
     <div className="detail-hero"><div><span className="eyebrow">PERSONEL EĞİTİM KARTI</span><h1>{e.fullName}</h1>
       <p>@{e.username}{e.employeeNo&&' · Sicil '+e.employeeNo}{e.department&&' · '+e.department}</p>
       <div className="inline-tags"><Pill tone="blue">{roleLabel(e.role)}</Pill><Pill tone={e.active?'green':'neutral'}>{e.active?'Aktif':'Pasif'}</Pill></div></div>
-      <button className="btn btn-outline" onClick={()=>window.print()}><FileText size={16}/> Yazdır / PDF</button></div>
+      <div className="detail-actions wrap"><button className="btn btn-primary" onClick={()=>setAssign(true)}><Plus size={16}/> Eğitim / metot ata</button>
+        <button className="btn btn-outline" onClick={()=>window.print()}><FileText size={16}/> Yazdır / PDF</button></div></div>
     <section className="panel stack-gap"><div className="panel-header"><div><span className="eyebrow">EĞİTİMLER</span><h2>Atanan ve görüntülenen eğitimler</h2></div></div>
       <ReportTable rows={data.trainings} empty="Bu personele atanmış eğitim yok." columns={[
-        {label:'Eğitim',render:r=><><strong>{r.title}</strong><small className="cell-sub">{r.category}{!r.assigned&&' · atanmamış, kendisi açtı'}</small></>},
+        {label:'Eğitim',render:r=><><strong>{r.title}</strong><small className="cell-sub">{r.category}{!r.assigned&&' · atanmamış, kendisi açtı'}{r.cycle>1&&' · '+r.cycle+'. atama'}{r.cycle>1&&r.assignReason&&' — '+r.assignReason}</small></>},
         {label:'Durum',render:r=><StatusPill status={r.status} overdue={r.overdue}/>},
         {label:'Son tarih',render:r=>niceDate(r.dueDate)},
         {label:'Görüntüleme',render:r=>r.viewCount},
         {label:'Süre',render:r=>duration(r.secondsSpent)},
         {label:'İlk / son erişim',render:r=><>{niceDate(r.firstViewedAt)}<small className="cell-sub">{niceDateTime(r.lastViewedAt)}</small></>},
         {label:'Tamamlama',render:r=>niceDateTime(r.completedAt)},
-        {label:'Sınav',render:examCell}]}/></section>
+        {label:'Sınav',render:examCell},
+        {label:'İşlem',render:r=><button className="mini-button" onClick={()=>setRetrain({training:{id:r.trainingId,title:r.title}})}><RotateCcw size={12}/> Tekrar ata</button>}]}/></section>
+    {data.history?.length>0&&<section className="panel stack-gap"><div className="panel-header"><div><span className="eyebrow">GEÇMİŞ</span><h2>Önceki atamalar ve tekrar eğitimler</h2></div></div>
+      <ReportTable rows={data.history} empty="" columns={[
+        {label:'Eğitim',render:h=><><strong>{h.title}</strong><small className="cell-sub">{h.cycle?h.cycle+'. atama':'Atamasız görüntüleme'} · {niceDate(h.assignedAt)}</small></>},
+        {label:'O dönemki sonuç',render:h=>h.completedAt?<Pill tone="green">Tamamlandı · {niceDate(h.completedAt)}</Pill>:<Pill>Tamamlanmadı</Pill>},
+        {label:'Sınav',render:h=>h.bestScore===null?'—':<Pill tone={h.passed?'green':'red'}>{h.bestScore} · {h.passed?'Geçti':'Kaldı'}</Pill>},
+        {label:'Süre',render:h=>duration(h.secondsSpent)},
+        {label:'Tekrar atama',render:h=><>{niceDate(h.closedAt)}<small className="cell-sub">{h.closedBy}{h.nextReason&&' — '+h.nextReason}</small></>}]}/></section>}
     <section className="panel"><div className="panel-header"><div><span className="eyebrow">SINAVLAR</span><h2>Sınav denemeleri</h2></div></div>
       <ReportTable rows={data.attempts} onRow={openAttempt} empty="Sınav denemesi yok." columns={[
         {label:'Eğitim',render:a=>a.trainingTitle},
@@ -590,5 +619,112 @@ function EmployeeReport({id,notify,onBack}){
     {attempt&&<Overlay onClose={()=>setAttempt(null)}><div className="drawer drawer-wide"><div className="drawer-head"><div><span className="eyebrow">SINAV CEVAPLARI</span><h2>{e.fullName}</h2></div>
       <button className="icon-button" onClick={()=>setAttempt(null)}><X size={20}/></button></div>
       <div className="drawer-body">{attempt.submittedAt?<ExamResult attempt={attempt} inline/>:<p className="muted">Bu deneme henüz gönderilmedi.</p>}</div></div></Overlay>}
+    {retrain&&<RetrainModal training={retrain.training} users={[{id:e.id,fullName:e.fullName}]} notify={notify} onClose={()=>setRetrain(null)} onDone={()=>{setRetrain(null);load();}}/>}
+    {assign&&<AssignToEmployeeModal employee={e} current={data.trainings} notify={notify} onClose={()=>setAssign(false)} onDone={()=>{setAssign(false);load();}}/>}
   </div>;
+}
+
+// ---------------- Metot kartı (eğitim içinde) ----------------
+export function MethodContent({method}){
+  return <section className="panel padded method-content">
+    <div className="method-content-head"><span className="method-icon"><BookOpen size={20}/></span><div><span className="eyebrow">METOT KARTI · {method.id} · SÜRÜM {method.version}</span>
+      <h3>{method.title}</h3><p>{method.standard}</p></div></div>
+    {method.summary&&<p className="method-summary">{method.summary}</p>}
+    <div className="method-columns">
+      {method.critical?.filter(Boolean).length>0&&<div className="method-box warn"><strong><TriangleAlert size={15}/> Kritik noktalar</strong><ul>{method.critical.filter(Boolean).map((x,i)=><li key={i}>{x}</li>)}</ul></div>}
+      {method.stop?.filter(Boolean).length>0&&<div className="method-box stop"><strong><ShieldCheck size={15}/> Durdurma / uygunsuzluk</strong><ul>{method.stop.filter(Boolean).map((x,i)=><li key={i}>{x}</li>)}</ul></div>}
+    </div>
+    {method.phases.map((p,i)=><div key={p.id} className="method-phase"><span className="phase-no">{String(i+1).padStart(2,'0')}</span><div><h4>{p.title}</h4>
+      <ol>{p.items.filter(Boolean).map((x,k)=><li key={k}>{x}</li>)}</ol></div></div>)}
+  </section>;
+}
+
+// ---------------- Tekrar atama ----------------
+const RETRAIN_REASONS=['Sahada hatalı uygulama gözlendi','Sınav sonucu yetersiz','Metot / talimat revize edildi','İç tetkik bulgusu','Periyodik tekrar eğitimi','Müşteri şikâyeti'];
+function ReasonPicker({value,onChange,required}){
+  return <div className="reason-picker"><span className="field-caption">Gerekçe{required&&' *'}</span>
+    <div className="chip-row">{RETRAIN_REASONS.map(r=><button type="button" key={r} className={'chip '+(value===r?'on':'')} onClick={()=>onChange(r)}>{r}</button>)}</div>
+    <textarea rows={2} value={value} onChange={e=>onChange(e.target.value)} placeholder="Gözlemi kısaca yazın (personel bu notu görür)"/></div>;
+}
+const inDays=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+export function RetrainModal({training,users,notify,onClose,onDone}){
+  const [reason,setReason]=useState('');const [due,setDue]=useState(inDays(14));const [busy,setBusy]=useState(false);
+  const save=async()=>{
+    setBusy(true);
+    try{await api('/trainings/'+training.id+'/assign',{method:'POST',body:{userIds:users.map(u=>u.id),dueDate:due||null,reason,restart:true}});
+      notify(users.length+' personele tekrar atandı.');onDone();}catch(e){notify(e.message,true);}finally{setBusy(false);}
+  };
+  return <Overlay onClose={onClose}><div className="modal modal-wide"><div className="modal-head"><span className="modal-symbol"><RotateCcw size={23}/></span><button className="icon-button" onClick={onClose}><X size={20}/></button></div>
+    <h2>Tekrar eğitim ata</h2>
+    <p className="muted"><b>{training.title}</b> · {users.map(u=>u.fullName).join(', ')}</p>
+    <div className="info-callout"><RotateCcw size={16}/><span>Mevcut tamamlama ve sınav sonucu <b>silinmez</b>, personelin geçmişine yazılır. Personel eğitimi baştan alır, sınava yeniden girer; deneme hakkı sıfırlanır.</span></div>
+    <ReasonPicker value={reason} onChange={setReason} required/>
+    <label className="field-label">Yeni son tarih<input type="date" value={due} onChange={e=>setDue(e.target.value)}/></label>
+    <div className="form-actions"><button className="btn btn-outline" onClick={onClose}>Vazgeç</button><button className="btn btn-primary" disabled={busy||!reason.trim()} onClick={save}><RotateCcw size={15}/> Tekrar ata</button></div>
+  </div></Overlay>;
+}
+// Personel kartından eğitim veya metot atama
+function AssignToEmployeeModal({employee,current,notify,onClose,onDone}){
+  const [mode,setMode]=useState('training');
+  const [list,setList]=useState(null);const [methods,setMethods]=useState(null);
+  const [pick,setPick]=useState('');const [q,setQ]=useState('');
+  const [reason,setReason]=useState('');const [due,setDue]=useState(inDays(14));const [busy,setBusy]=useState(false);
+  useEffect(()=>{api('/trainings').then(r=>setList(r.trainings.filter(t=>t.publishStatus!=='archived'))).catch(e=>notify(e.message,true));
+    api('/methods').then(r=>setMethods(r.methods)).catch(()=>{});},[]);
+  const already=new Map(current.filter(r=>r.assigned).map(r=>[r.trainingId,r]));
+  const ql=q.toLocaleLowerCase('tr-TR');
+  const items=mode==='training'?(list||[]).filter(t=>(t.title+' '+t.category).toLocaleLowerCase('tr-TR').includes(ql)).map(t=>({id:t.id,title:t.title,sub:t.category,done:already.get(t.id)}))
+    :(methods||[]).filter(m=>(m.id+' '+m.title+' '+m.standard).toLocaleLowerCase('tr-TR').includes(ql)).map(m=>({id:m.id,title:m.id+' · '+m.title,sub:m.standard,
+      done:current.find(r=>r.methodId===m.id&&r.assigned)}));
+  const chosen=items.find(i=>i.id===pick);
+  const restart=mode==='method'||!!chosen?.done;
+  const save=async()=>{
+    setBusy(true);
+    try{
+      if(mode==='method')await api('/methods/'+pick+'/require',{method:'POST',body:{userIds:[employee.id],dueDate:due||null,reason}});
+      else await api('/trainings/'+pick+'/assign',{method:'POST',body:{userIds:[employee.id],dueDate:due||null,reason,restart}});
+      notify(restart?'Tekrar atandı.':'Eğitim atandı.');onDone();
+    }catch(e){notify(e.message,true);}finally{setBusy(false);}
+  };
+  return <Overlay onClose={onClose}><div className="modal modal-wide"><div className="modal-head"><span className="modal-symbol"><UserCheck size={23}/></span><button className="icon-button" onClick={onClose}><X size={20}/></button></div>
+    <h2>{employee.fullName} için atama</h2><p className="muted">Eğitim ya da metot seçin. Daha önce aldığı bir eğitimi seçerseniz tekrar eğitim olarak atanır.</p>
+    <div className="segmented wide"><button className={mode==='training'?'active':''} onClick={()=>{setMode('training');setPick('');}}>Eğitim</button><button className={mode==='method'?'active':''} onClick={()=>{setMode('method');setPick('');}}>Metodu zorunlu kıl</button></div>
+    <div className="search-field compact"><Search size={16}/><input placeholder={mode==='training'?'Eğitim ara...':'Metot kodu, adı veya standart ara...'} value={q} onChange={e=>setQ(e.target.value)}/></div>
+    <div className="pick-list">{(mode==='training'?list:methods)===null?<div className="spinner center-spinner"/>:items.map(i=><label key={i.id} className={'pick-row '+(pick===i.id?'on':'')}>
+      <input type="radio" name="pick" checked={pick===i.id} onChange={()=>setPick(i.id)}/><span><strong>{i.title}</strong><small>{i.sub}</small></span>
+      {i.done&&<Pill tone={i.done.status==='completed'?'green':'amber'}>{i.done.status==='completed'?'Daha önce tamamladı':'Atanmış'}</Pill>}</label>)}</div>
+    {pick&&<>{restart&&<div className="info-callout"><RotateCcw size={16}/><span>{mode==='method'?'Metot eğitimi bu personele zorunlu kılınır; daha önce aldıysa yeni döngü başlar, önceki sonuç geçmişte kalır.':'Bu eğitim zaten atanmış; tekrar eğitim olarak yeniden başlatılır, önceki sonuç geçmişte kalır.'}</span></div>}
+      <ReasonPicker value={reason} onChange={setReason} required={restart&&mode==='training'}/>
+      <label className="field-label">Son tarih<input type="date" value={due} onChange={e=>setDue(e.target.value)}/></label></>}
+    <div className="form-actions"><button className="btn btn-outline" onClick={onClose}>Vazgeç</button>
+      <button className="btn btn-primary" disabled={busy||!pick||(restart&&mode==='training'&&!reason.trim())} onClick={save}>{restart?<><RotateCcw size={15}/> Tekrar ata</>:<><Plus size={15}/> Ata</>}</button></div>
+  </div></Overlay>;
+}
+// Metot kütüphanesinden: metodu seçili personele zorunlu kıl
+export function RequireMethodModal({method,notify,onClose,onDone}){
+  const [users,setUsers]=useState(null);const [sel,setSel]=useState(new Set());
+  const [q,setQ]=useState('');const [dept,setDept]=useState('');
+  const [reason,setReason]=useState('');const [due,setDue]=useState(inDays(14));const [busy,setBusy]=useState(false);
+  useEffect(()=>{api('/users').then(r=>setUsers(r.users.filter(u=>u.active&&u.role!=='admin'))).catch(e=>notify(e.message,true));},[]);
+  const depts=[...new Set((users||[]).map(u=>u.department).filter(Boolean))].sort();
+  const shown=(users||[]).filter(u=>(!dept||u.department===dept)&&(u.fullName+' '+u.employeeNo).toLocaleLowerCase('tr-TR').includes(q.toLocaleLowerCase('tr-TR')));
+  const toggle=id=>setSel(s=>{const n=new Set(s);n.has(id)?n.delete(id):n.add(id);return n;});
+  const save=async()=>{
+    setBusy(true);
+    try{const r=await api('/methods/'+method.id+'/require',{method:'POST',body:{userIds:[...sel],dueDate:due||null,reason}});
+      notify(method.id+' metodu '+sel.size+' personele zorunlu kılındı.');onDone(r.trainingId);}catch(e){notify(e.message,true);}finally{setBusy(false);}
+  };
+  return <Overlay onClose={onClose}><div className="modal modal-wide"><div className="modal-head"><span className="modal-symbol"><BookOpen size={23}/></span><button className="icon-button" onClick={onClose}><X size={20}/></button></div>
+    <h2>Metodu zorunlu kıl</h2><p className="muted"><b>{method.id} · {method.title}</b><br/>Seçilen personel metot kartını okuyup onaylayana (ve varsa sınavı geçene) kadar bu metot "Eğitimlerim"de bekler. Daha önce okuduysa yeniden okuması istenir.</p>
+    <div className="assign-tools"><div className="search-field"><Search size={16}/><input placeholder="Ad veya sicil no" value={q} onChange={e=>setQ(e.target.value)}/></div>
+      {depts.length>0&&<select className="plain-select" value={dept} onChange={e=>setDept(e.target.value)}><option value="">Tüm departmanlar</option>{depts.map(d=><option key={d}>{d}</option>)}</select>}
+      <button className="mini-button" onClick={()=>setSel(s=>{const n=new Set(s);const all=shown.every(u=>n.has(u.id));shown.forEach(u=>all?n.delete(u.id):n.add(u.id));return n;})}>Listedekileri seç / bırak</button></div>
+    <div className="assign-list short">{users===null?<div className="spinner center-spinner"/>:shown.map(u=><label key={u.id} className={'check-row '+(sel.has(u.id)?'checked':'')}>
+      <input type="checkbox" checked={sel.has(u.id)} onChange={()=>toggle(u.id)}/><span className="custom-check"><CheckCircle2 size={13}/></span>
+      <span className="assign-name"><strong>{u.fullName}</strong><small>{[u.employeeNo,u.department].filter(Boolean).join(' · ')}</small></span></label>)}</div>
+    <ReasonPicker value={reason} onChange={setReason}/>
+    <label className="field-label">Son tarih<input type="date" value={due} onChange={e=>setDue(e.target.value)}/></label>
+    <div className="form-actions"><span className="hint-text">{sel.size} kişi seçili</span><button className="btn btn-outline" onClick={onClose}>Vazgeç</button>
+      <button className="btn btn-primary" disabled={busy||!sel.size} onClick={save}><ShieldCheck size={15}/> Zorunlu kıl</button></div>
+  </div></Overlay>;
 }

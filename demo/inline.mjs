@@ -5,7 +5,7 @@ const dir=path.resolve('dist-demo');
 const html=fs.readFileSync(path.join(dir,'index.html'),'utf8');
 const css=[...html.matchAll(/href="\.\/(assets\/[^"]+\.css)"/g)].map(m=>fs.readFileSync(path.join(dir,m[1]),'utf8')).join('\n');
 const js=[...html.matchAll(/src="\.\/(assets\/[^"]+\.js)"/g)].map(m=>fs.readFileSync(path.join(dir,m[1]),'utf8')).join('\n');
-const out=`<title>LABCORE Eğitim Demosu</title>
+const out=`<title>EgeTest Portal Demosu</title>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light">
 <link rel="preconnect" href="https://fonts.googleapis.com">

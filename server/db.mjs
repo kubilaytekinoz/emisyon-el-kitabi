@@ -73,6 +73,15 @@ function initializeTrainingTables(){
     "CREATE TABLE IF NOT EXISTS exam_attempts (id TEXT PRIMARY KEY,exam_id TEXT NOT NULL REFERENCES exams(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,exam_version INTEGER NOT NULL,questions TEXT NOT NULL,answers TEXT NOT NULL DEFAULT '{}',started_at TEXT NOT NULL,deadline_at INTEGER,submitted_at TEXT,score INTEGER,correct_count INTEGER,total INTEGER,passed INTEGER)",
     "CREATE INDEX IF NOT EXISTS attempts_user_idx ON exam_attempts(user_id,exam_id)"
   ].join(';')+';');
+  // Tekrar eğitim (döngü) ve metoda bağlı eğitim alanları; eski kurulumlara eklenir.
+  const columns=table=>db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name);
+  const addColumn=(table,name,sql)=>{if(!columns(table).includes(name))db.exec('ALTER TABLE '+table+' ADD COLUMN '+sql);};
+  addColumn('training_assignments','cycle','cycle INTEGER NOT NULL DEFAULT 1');
+  addColumn('training_assignments','cycle_started_at','cycle_started_at TEXT');
+  addColumn('training_assignments','reason',"reason TEXT NOT NULL DEFAULT ''");
+  addColumn('trainings','method_id','method_id TEXT REFERENCES methods(id)');
+  db.exec("CREATE TABLE IF NOT EXISTS assignment_history (id TEXT PRIMARY KEY,training_id TEXT NOT NULL REFERENCES trainings(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,cycle INTEGER NOT NULL,assigned_at TEXT,due_date TEXT,reason TEXT NOT NULL DEFAULT '',completed_at TEXT,view_count INTEGER NOT NULL DEFAULT 0,seconds_spent INTEGER NOT NULL DEFAULT 0,best_score INTEGER,passed INTEGER,closed_at TEXT NOT NULL,closed_by TEXT REFERENCES users(id),next_reason TEXT NOT NULL DEFAULT '')");
+  db.exec('CREATE INDEX IF NOT EXISTS history_user_idx ON assignment_history(user_id,closed_at)');
   if(!db.prepare('PRAGMA table_info(training_files)').all().some(c=>c.name==='preview')){
     db.exec('ALTER TABLE training_files ADD COLUMN preview TEXT');
     // Önceki sürümde Office dosyaları yalnızca indirilebilir olarak kaydediliyordu.
