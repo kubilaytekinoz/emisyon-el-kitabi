@@ -300,7 +300,9 @@ function ExamRunner({attemptId,notify,onExit}){
   const [answers,setAnswers]=useState({});
   const [left,setLeft]=useState(null);
   const [busy,setBusy]=useState(false);
+  const [step,setStep]=useState(0); // telefonda tek soru gösterilir
   const saveTimer=useRef(null);
+  useEffect(()=>{document.body.classList.add('in-exam');return ()=>document.body.classList.remove('in-exam');},[]);
   useEffect(()=>{api('/attempts/'+attemptId).then(r=>{setAttempt(r.attempt);setAnswers(r.attempt.savedAnswers||{});}).catch(e=>{notify(e.message,true);onExit();});},[attemptId]);
   const submit=useCallback(async(auto=false)=>{
     if(!auto&&!window.confirm('Sınavı göndermek istiyor musunuz? Gönderdikten sonra cevaplar değiştirilemez.'))return;
@@ -325,19 +327,26 @@ function ExamRunner({attemptId,notify,onExit}){
   if(!attempt)return <div className="spinner center-spinner"/>;
   if(attempt.submittedAt)return <ExamResult attempt={attempt} onExit={onExit}/>;
   const answered=attempt.questions.filter(q=>answers[q.id]!==undefined).length;
-  return <div className="exam-page">
+  const last=attempt.questions.length-1;
+  const go=n=>{setStep(Math.max(0,Math.min(last,n)));window.scrollTo?.(0,0);};
+  return <div className="exam-page stepper">
     <div className="exam-bar"><button className="back-link" onClick={onExit}><ArrowLeft size={16}/> Çık (cevaplar kaydedilir)</button>
       <span className="exam-count">{answered}/{attempt.questions.length} cevaplandı</span>
       {left!==null&&<span className={'exam-timer '+(left<60?'urgent':'')}><Timer size={16}/> {String(Math.floor(left/60)).padStart(2,'0')}:{String(left%60).padStart(2,'0')}</span>}</div>
     <div className="tiny-progress exam-progress"><i style={{width:(answered/attempt.questions.length*100)+'%'}}/></div>
-    {attempt.questions.map((q,n)=><section className="panel padded question-card" key={q.id}>
-      <span className="eyebrow">SORU {n+1}</span><h3>{q.text}</h3>
+    {attempt.questions.map((q,n)=><section className={'panel padded question-card '+(n===step?'current':'')} key={q.id}>
+      <span className="eyebrow">SORU {n+1} / {attempt.questions.length}</span><h3>{q.text}</h3>
       <div role="radiogroup" className="option-list">{q.options.map((o,i)=><label key={i} className={'option-row '+(answers[q.id]===i?'selected':'')}>
         <input type="radio" name={q.id} checked={answers[q.id]===i} onChange={()=>choose(q.id,i)}/>
         <span className="option-letter">{String.fromCharCode(65+i)}</span><span>{o}</span></label>)}</div>
     </section>)}
     <div className="form-actions exam-submit">{answered<attempt.questions.length&&<span className="hint-text">{attempt.questions.length-answered} soru boş.</span>}
       <button className="btn btn-primary" disabled={busy} onClick={()=>submit(false)}><CheckCircle2 size={16}/> Sınavı gönder</button></div>
+    <div className="exam-step-bar">
+      <button className="btn btn-outline" disabled={step===0} onClick={()=>go(step-1)}><ChevronLeft size={18}/> Geri</button>
+      {step<last?<button className="btn btn-primary" onClick={()=>go(step+1)}>Sonraki <ChevronRight size={18}/></button>
+        :<button className="btn btn-primary" disabled={busy} onClick={()=>submit(false)}><CheckCircle2 size={17}/> Gönder</button>}
+    </div>
   </div>;
 }
 function ExamResult({attempt,onExit,inline=false}){

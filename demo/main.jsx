@@ -3,6 +3,9 @@ import React,{useEffect,useState} from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../src/App.jsx';
 import '../src/styles.css';
+import '../src/theme.css';
+import { initTheme } from '../src/theme.js';
+initTheme();
 import './demo.css';
 import { setDemoUser } from './mockApi.js';
 

@@ -4,13 +4,15 @@ import {
   ChevronRight,ClipboardCheck,Clock3,FileText,FlaskConical,Gauge,
   LayoutDashboard,LockKeyhole,LogOut,Menu,Plus,Save,Search,Settings2,
   ShieldCheck,SlidersHorizontal,Sparkles,TriangleAlert,UserPlus,Users,
-  Wind,X,GraduationCap,BarChart3,Building2
+  Wind,X,GraduationCap,BarChart3,Building2,Moon,Sun
 } from 'lucide-react';
 import { api } from './api.js';
 import { niceDate, roleLabel, Pill, SectionHeading, Empty } from './ui.jsx';
 import { TrainingsPage, ReportsPage, RequireMethodModal } from './Training.jsx';
 import { QualityDashboard, EmployeeHome } from './Portal.jsx';
 import { UnitsPage, UnitPicker, UnitChips } from './Units.jsx';
+import logo from './assets/egetest-logo.jpg';
+import { setTheme } from './theme.js';
 
 const pages=[
   {id:'dashboard',label:'Ana Sayfa',icon:LayoutDashboard,section:'PORTAL'},
@@ -27,8 +29,8 @@ const countSteps=method=>(method?.phases||[]).reduce((n,p)=>n+(p.items?.length||
 const progress=s=>{const keys=(s.method_snapshot?.phases||[]).flatMap(p=>p.items.map((_,i)=>p.id+':'+i));return keys.length?Math.round(keys.filter(k=>s.checks?.[k]).length/keys.length*100):0;};
 function Brand({small=false}){
   return <div className={'brand '+(small?'brand-small':'')}>
-    <span className="brand-mark"><ShieldCheck size={22} strokeWidth={2.3}/></span>
-    <span className="brand-text">Ege<span>Test</span><small>KALİTE & EĞİTİM PORTALI</small></span>
+    <img className="brand-logo" src={logo} alt="EgeTest logosu"/>
+    <span className="brand-text">ege<span>test</span><small>Kalite ve Eğitim Portalı</small></span>
   </div>;
 }
 function Login({onLogin}){
@@ -68,6 +70,7 @@ function Login({onLogin}){
       <div className="login-art">
         <div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit orbit-three"/>
         <div className="login-art-inner">
+          <img className="login-logo-big" src={logo} alt=""/>
           <div className="glass-tag"><Sparkles size={16}/> KALİTE · EĞİTİM · METOT</div>
           <h2>Her eğitimde<br/><em>yetkinlik.</em><br/>Her ölçümde<br/><em>güven.</em></h2>
           <p>Eğitimler, sınavlar, metot kartları ve saha kayıtları. Tüm ekip için tek bir kalite merkezi.</p>
@@ -302,6 +305,8 @@ export default function App(){
   // Sayfalar arası geçiş: ana sayfadan belirli eğitime / personel kartına git
   const [jump,setJump]=useState({key:0});
   const [requireMethod,setRequireMethod]=useState(null);
+  const [theme,setThemeState]=useState(()=>document.documentElement.dataset.theme||'light');
+  const toggleTheme=()=>{const next=theme==='dark'?'light':'dark';setTheme(next);setThemeState(next);};
   useEffect(()=>{api('/me').then(r=>setUser(r.user)).catch(()=>setUser(null));},[]);
   async function reload(){
     const [m,s,o]=await Promise.all([api('/methods'),api('/field-sessions'),api('/overview')]);
@@ -339,7 +344,8 @@ export default function App(){
     {mobileMenu&&<button className="mobile-shade" onClick={()=>setMobileMenu(false)} aria-label="Menüyü kapat"/>}
     <div className="main-column"><header className="topbar">
       <div className="topbar-left"><button className="icon-button menu-toggle" onClick={()=>setMobileMenu(true)}><Menu size={22}/></button><span className="breadcrumb">EgeTest</span><ChevronRight size={15}/><strong>{page==='trainings'&&!manager?'Eğitimlerim':pages.find(p=>p.id===page)?.label}</strong></div>
-      <div className="topbar-right"><span className="topbar-pill"><span className="online-dot"/> Sistem aktif</span><span className="top-avatar">{user.fullName?.slice(0,1).toUpperCase()}</span></div>
+      <div className="topbar-right"><button className="theme-toggle" onClick={toggleTheme} aria-label={theme==='dark'?'Açık moda geç':'Koyu moda geç'} title={theme==='dark'?'Açık mod':'Koyu mod'}>{theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}</button>
+        <span className="topbar-pill"><span className="online-dot"/> Sistem aktif</span><span className="top-avatar">{user.fullName?.slice(0,1).toUpperCase()}</span></div>
     </header>
     <main className="main-content">
       {page==='dashboard'&&<>
@@ -374,6 +380,12 @@ export default function App(){
       <footer className="footer">© {new Date().getFullYear()} EgeTest <span>·</span> Kalite ve Eğitim Portalı <span className="footer-right">v1.0</span></footer>
     </main></div>
     {editing&&<MethodEditor key={editing==='new'?'new':editing.id} method={editing==='new'?null:editing} onClose={()=>setEditing(null)} onSaved={reload} notify={notify}/>}
+    <nav className="bottom-nav" aria-label="Alt menü">
+      {[{id:'dashboard',label:'Ana Sayfa',icon:LayoutDashboard},{id:'trainings',label:manager?'Eğitimler':'Eğitimlerim',icon:GraduationCap},
+        manager?{id:'reports',label:'Personel',icon:BarChart3}:{id:'methods',label:'Metotlar',icon:BookOpen}].map(item=>{const Icon=item.icon;
+        return <button key={item.id} className={page===item.id?'active':''} onClick={()=>nav(item.id)}><Icon size={21}/><span>{item.label}</span></button>;})}
+      <button className={mobileMenu?'active':''} onClick={()=>setMobileMenu(true)}><Menu size={21}/><span>Menü</span></button>
+    </nav>
     {requireMethod&&<RequireMethodModal method={requireMethod} notify={notify} onClose={()=>setRequireMethod(null)} onDone={id=>{setRequireMethod(null);nav('trainings',{training:id});}}/>}
     {newSession&&<NewSession methods={methods} methodId={newSession==='choose'?'':newSession} onClose={()=>setNewSession(null)} onSaved={afterSession} notify={notify}/>}
     {toast&&<div className={'toast '+(toast.error?'toast-error':'')}><span>{toast.error?<TriangleAlert size={18}/>:<CheckCircle2 size={18}/>}</span>{toast.message}<button onClick={()=>setToast(null)}><X size={15}/></button></div>}
