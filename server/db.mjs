@@ -82,11 +82,32 @@ function initializeTrainingTables(){
   addColumn('trainings','method_id','method_id TEXT REFERENCES methods(id)');
   db.exec("CREATE TABLE IF NOT EXISTS assignment_history (id TEXT PRIMARY KEY,training_id TEXT NOT NULL REFERENCES trainings(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,cycle INTEGER NOT NULL,assigned_at TEXT,due_date TEXT,reason TEXT NOT NULL DEFAULT '',completed_at TEXT,view_count INTEGER NOT NULL DEFAULT 0,seconds_spent INTEGER NOT NULL DEFAULT 0,best_score INTEGER,passed INTEGER,closed_at TEXT NOT NULL,closed_by TEXT REFERENCES users(id),next_reason TEXT NOT NULL DEFAULT '')");
   db.exec('CREATE INDEX IF NOT EXISTS history_user_idx ON assignment_history(user_id,closed_at)');
+  // Birimler: bir çalışan birden fazla birimde olabilir; eğitim birime veya herkese atanabilir.
+  db.exec("CREATE TABLE IF NOT EXISTS units (id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE COLLATE NOCASE,description TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)");
+  db.exec('CREATE TABLE IF NOT EXISTS user_units (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,unit_id TEXT NOT NULL REFERENCES units(id) ON DELETE CASCADE,PRIMARY KEY(user_id,unit_id))');
+  db.exec('CREATE INDEX IF NOT EXISTS user_units_unit_idx ON user_units(unit_id)');
+  // Kalıcı atama kuralı: unit_id dolu → o birimin üyeleri; all_users=1 → tüm personel. Sonradan katılanlara da uygulanır.
+  db.exec("CREATE TABLE IF NOT EXISTS training_targets (id TEXT PRIMARY KEY,training_id TEXT NOT NULL REFERENCES trainings(id) ON DELETE CASCADE,unit_id TEXT REFERENCES units(id) ON DELETE CASCADE,all_users INTEGER NOT NULL DEFAULT 0,due_date TEXT,assigned_by TEXT REFERENCES users(id),assigned_at TEXT NOT NULL)");
+  db.exec('CREATE INDEX IF NOT EXISTS targets_training_idx ON training_targets(training_id)');
+  addColumn('training_assignments','source',"source TEXT NOT NULL DEFAULT ''");
+  if(db.prepare('SELECT COUNT(*) AS n FROM units').get().n===0){
+    const insert=db.prepare('INSERT OR IGNORE INTO units(id,name,created_at) VALUES(?,?,?)');
+    for(const name of ['Laboratuvar','Raporlama','Analiz','Numune Alımı – Emisyon','Numune Alımı – Su','İSG'])insert.run(uuid(),name,now());
+    // Eski "departman" değerleri birime dönüştürülür.
+    for(const row of db.prepare("SELECT id,department FROM users WHERE department<>''").all()){
+      insert.run(uuid(),row.department,now());
+      const unit=db.prepare('SELECT id FROM units WHERE name=?').get(row.department);
+      db.prepare('INSERT OR IGNORE INTO user_units(user_id,unit_id) VALUES(?,?)').run(row.id,unit.id);
+    }
+  }
   if(!db.prepare('PRAGMA table_info(training_files)').all().some(c=>c.name==='preview')){
     db.exec('ALTER TABLE training_files ADD COLUMN preview TEXT');
     // Önceki sürümde Office dosyaları yalnızca indirilebilir olarak kaydediliyordu.
     db.exec("UPDATE training_files SET kind='office' WHERE kind='download' AND lower(original_name) GLOB '*.[dpx][ol][cst]*'");
   }
+}
+export function userUnits(userId){
+  return db.prepare('SELECT u.id,u.name FROM user_units x JOIN units u ON u.id=x.unit_id WHERE x.user_id=? ORDER BY u.name').all(userId);
 }
 export function initializeDatabase(){
   db.exec([

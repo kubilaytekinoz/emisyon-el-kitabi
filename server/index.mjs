@@ -6,8 +6,8 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, uuid, now, validUsername, audit, initializeDatabase, methodFromDb, sessionFromDb, ROLES } from './db.mjs';
-import { registerTraining, canManage } from './training.mjs';
+import { db, uuid, now, validUsername, audit, initializeDatabase, methodFromDb, sessionFromDb, ROLES, userUnits } from './db.mjs';
+import { registerTraining, canManage, applyTargets } from './training.mjs';
 
 const app=express();
 const production=process.env.NODE_ENV==='production';
@@ -20,7 +20,16 @@ const wrap=fn=>(req,res,next)=>{
   try { return Promise.resolve(fn(req,res,next)).catch(next); } catch (error) { next(error); }
 };
 const safeUser=user=>({id:user.id,username:user.username,fullName:user.full_name,
-  role:user.role,active:!!user.active,employeeNo:user.employee_no||'',department:user.department||''});
+  role:user.role,active:!!user.active,employeeNo:user.employee_no||'',department:user.department||'',units:userUnits(user.id)});
+// Kullanıcının birimlerini ayarlar; yeni birimlerin eğitim kuralları hemen uygulanır.
+function setUserUnits(userId,unitIds){
+  const known=new Set(db.prepare('SELECT id FROM units').all().map(u=>u.id));
+  if(!Array.isArray(unitIds)||unitIds.some(id=>typeof id!=='string'||!known.has(id)))
+    throw Object.assign(new Error('Birim seçimi geçersiz.'),{status:400});
+  db.prepare('DELETE FROM user_units WHERE user_id=?').run(userId);
+  const ins=db.prepare('INSERT OR IGNORE INTO user_units(user_id,unit_id) VALUES(?,?)');
+  for(const id of unitIds)ins.run(userId,id);
+}
 
 app.set('trust proxy',1);
 app.disable('x-powered-by');
@@ -186,15 +195,17 @@ app.post('/rehber/api/users',auth,admin,wrap(async(req,res)=>{
   db.transaction(()=>{
     db.prepare('INSERT INTO users(id,username,full_name,password_hash,role,active,created_at,employee_no,department) VALUES(?,?,?,?,?,?,?,?,?)')
       .run(id,username,fullName,passwordHash,role,1,now(),employeeNo,department);
+    if(req.body?.unitIds!==undefined)setUserUnits(id,req.body.unitIds);
+    applyTargets({userId:id});
     audit(req.user.id,'user.create',id,{username,role});
   })();
-  res.status(201).json({user:{id,username,fullName,role,active:true,employeeNo,department}});
+  res.status(201).json({user:{id,username,fullName,role,active:true,employeeNo,department,units:userUnits(id)}});
 }));
 app.patch('/rehber/api/users/:id',auth,admin,wrap(async(req,res)=>{
   const old=db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
   if(!old)return fail(res,404,'Kullanıcı bulunamadı.');
   const body=req.body||{};
-  if(body.active===undefined&&body.role===undefined&&body.password===undefined&&
+  if(body.active===undefined&&body.role===undefined&&body.password===undefined&&body.unitIds===undefined&&
     body.fullName===undefined&&body.employeeNo===undefined&&body.department===undefined)
     return fail(res,400,'Güncellenecek alan yok.');
   if(body.fullName!==undefined&&!clean(body.fullName,120))return fail(res,400,'Ad soyad boş olamaz.');
@@ -219,6 +230,7 @@ app.patch('/rehber/api/users/:id',auth,admin,wrap(async(req,res)=>{
       .run(active,role,hash,body.fullName===undefined?old.full_name:clean(body.fullName,120),
         body.employeeNo===undefined?old.employee_no:clean(body.employeeNo,40),
         body.department===undefined?old.department:clean(body.department,80),old.id);
+    if(body.unitIds!==undefined){setUserUnits(old.id,body.unitIds);applyTargets({userId:old.id});}
     if(!active||body.role!==undefined||body.password!==undefined)
       db.prepare('DELETE FROM auth_sessions WHERE user_id=?').run(old.id);
     audit(req.user.id,'user.update',old.id,{active:!!active,role,

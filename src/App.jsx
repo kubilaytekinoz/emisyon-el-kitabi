@@ -4,12 +4,13 @@ import {
   ChevronRight,ClipboardCheck,Clock3,FileText,FlaskConical,Gauge,
   LayoutDashboard,LockKeyhole,LogOut,Menu,Plus,Save,Search,Settings2,
   ShieldCheck,SlidersHorizontal,Sparkles,TriangleAlert,UserPlus,Users,
-  Wind,X,GraduationCap,BarChart3
+  Wind,X,GraduationCap,BarChart3,Building2
 } from 'lucide-react';
 import { api } from './api.js';
 import { niceDate, roleLabel, Pill, SectionHeading, Empty } from './ui.jsx';
 import { TrainingsPage, ReportsPage, RequireMethodModal } from './Training.jsx';
 import { QualityDashboard, EmployeeHome } from './Portal.jsx';
+import { UnitsPage, UnitPicker, UnitChips } from './Units.jsx';
 
 const pages=[
   {id:'dashboard',label:'Ana Sayfa',icon:LayoutDashboard,section:'PORTAL'},
@@ -17,6 +18,7 @@ const pages=[
   {id:'reports',label:'Personel ve Raporlar',icon:BarChart3,manage:true,section:'EĞİTİM'},
   {id:'methods',label:'Metot Kütüphanesi',icon:BookOpen,section:'KALİTE VE SAHA'},
   {id:'sessions',label:'Saha Kayıtları',icon:ClipboardCheck,section:'KALİTE VE SAHA'},
+  {id:'units',label:'Birimler',icon:Building2,manage:true,section:'YÖNETİM'},
   {id:'users',label:'Kullanıcı Yönetimi',icon:Users,admin:true,section:'YÖNETİM'}
 ];
 const isManager=user=>user?.role==='admin'||user?.role==='quality';
@@ -223,8 +225,10 @@ function NewSession({methods,methodId,onClose,onSaved,notify}){
   </div></div>;
 }
 function UsersPage({users,currentUser,onAdd,onUpdate,notify}){
-  const blank={username:'',fullName:'',password:'',role:'personnel',employeeNo:'',department:''};
+  const blank={username:'',fullName:'',password:'',role:'personnel',employeeNo:'',unitIds:[]};
   const [form,setForm]=useState(blank);
+  const [units,setUnits]=useState([]);
+  useEffect(()=>{api('/units').then(r=>setUnits(r.units)).catch(()=>{});},[]);
   const [editUser,setEditUser]=useState(null);
   const [busy,setBusy]=useState(false);
   const [resetId,setResetId]=useState(null);
@@ -249,15 +253,15 @@ function UsersPage({users,currentUser,onAdd,onUpdate,notify}){
     <div className="user-grid"><section className="panel padded"><div className="panel-header"><div><span className="eyebrow">ERİŞİM YÖNETİMİ</span><h2>Ekip üyeleri</h2></div><Pill tone="blue">{users.length} hesap</Pill></div>
       <div className="user-list">{users.map(u=><div className="user-row" key={u.id}>
         <div className="avatar">{u.fullName?.slice(0,1).toUpperCase()}</div>
-        <div className="user-info"><strong>{u.fullName}{u.id===currentUser.id&&' (Sen)'}</strong><small>@{u.username} · {roleLabel(u.role)}{u.employeeNo&&' · '+u.employeeNo}{u.department&&' · '+u.department}</small></div>
+        <div className="user-info"><strong>{u.fullName}{u.id===currentUser.id&&' (Sen)'}</strong><small>@{u.username} · {roleLabel(u.role)}{u.employeeNo&&' · '+u.employeeNo}</small><UnitChips units={u.units} max={3}/></div>
         <Pill tone={u.active?'green':'neutral'}>{u.active?'Aktif':'Kapalı'}</Pill>
-        <div className="user-row-actions"><button className="mini-button" onClick={()=>setEditUser({...u})}>Düzenle</button><button className="mini-button" onClick={()=>{setResetId(u.id);setResetPassword('');}}>Şifre</button>
+        <div className="user-row-actions"><button className="mini-button" onClick={()=>setEditUser({...u,unitIds:(u.units||[]).map(x=>x.id)})}>Düzenle</button><button className="mini-button" onClick={()=>{setResetId(u.id);setResetPassword('');}}>Şifre</button>
           <button disabled={u.id===currentUser.id} className="mini-button" onClick={()=>toggle(u)}>{u.active?'Kapat':'Aç'}</button></div>
       </div>)}</div>
     </section><section className="panel padded"><span className="eyebrow">YENİ PERSONEL</span><h2>Hesap oluştur</h2><p className="muted">Açık kayıt olma özelliği yoktur. Şifreyi personele güvenli kanaldan iletin.</p>
       <form className="stack" onSubmit={submit}><label className="field-label">Ad soyad<input value={form.fullName} onChange={e=>setForm({...form,fullName:e.target.value})} required placeholder="Ad Soyad"/></label>
-        <div className="form-grid"><label className="field-label">Sicil no<input value={form.employeeNo} onChange={e=>setForm({...form,employeeNo:e.target.value})} placeholder="Örn. 1024"/></label>
-          <label className="field-label">Departman<input value={form.department} onChange={e=>setForm({...form,department:e.target.value})} placeholder="Örn. Saha"/></label></div>
+        <label className="field-label">Sicil no<input value={form.employeeNo} onChange={e=>setForm({...form,employeeNo:e.target.value})} placeholder="Örn. 1024"/></label>
+        <div className="field-label">Birimler <small>Birden fazla seçilebilir · birimin eğitimleri otomatik atanır</small><UnitPicker units={units} value={form.unitIds} onChange={v=>setForm({...form,unitIds:v})}/></div>
         <label className="field-label">Kullanıcı adı<input value={form.username} onChange={e=>setForm({...form,username:e.target.value})} required placeholder="ad.soyad"/></label>
         <label className="field-label">Başlangıç şifresi <small>En az 10 karakter</small><input type="password" minLength={10} autoComplete="new-password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})} required/></label>
         <label className="field-label">Rol<select value={form.role} onChange={e=>setForm({...form,role:e.target.value})}><option value="personnel">Personel (çalışan)</option><option value="quality">Kalite sorumlusu (eğitim, sınav, rapor)</option><option value="admin">Yönetici</option></select></label>
@@ -273,10 +277,10 @@ function UsersPage({users,currentUser,onAdd,onUpdate,notify}){
       <h2>Personel bilgileri</h2><p className="muted">@{editUser.username}</p>
       <label className="field-label">Ad soyad<input value={editUser.fullName} onChange={e=>setEditUser({...editUser,fullName:e.target.value})}/></label>
       <label className="field-label">Sicil no<input value={editUser.employeeNo} onChange={e=>setEditUser({...editUser,employeeNo:e.target.value})}/></label>
-      <label className="field-label">Departman<input value={editUser.department} onChange={e=>setEditUser({...editUser,department:e.target.value})}/></label>
+      <div className="field-label">Birimler<UnitPicker units={units} value={editUser.unitIds||[]} onChange={v=>setEditUser({...editUser,unitIds:v})}/></div>
       <label className="field-label">Rol<select disabled={editUser.id===currentUser.id} value={editUser.role} onChange={e=>setEditUser({...editUser,role:e.target.value})}><option value="personnel">Personel</option><option value="quality">Kalite sorumlusu</option><option value="admin">Yönetici</option></select></label>
       <div className="form-actions"><button className="btn btn-outline" onClick={()=>setEditUser(null)}>Vazgeç</button><button className="btn btn-primary" onClick={async()=>{
-        try{await api('/users/'+editUser.id,{method:'PATCH',body:{fullName:editUser.fullName,employeeNo:editUser.employeeNo,department:editUser.department,
+        try{await api('/users/'+editUser.id,{method:'PATCH',body:{fullName:editUser.fullName,employeeNo:editUser.employeeNo,unitIds:editUser.unitIds||[],
           ...(editUser.id===currentUser.id?{}:{role:editUser.role})}});notify('Personel güncellendi.');setEditUser(null);onUpdate();}
         catch(err){notify(err.message,true);}}}>Kaydet</button></div></div></div>}
   </>;
@@ -365,6 +369,7 @@ export default function App(){
         </>)}
       {page==='trainings'&&<TrainingsPage key={jump.key} user={user} notify={notify} initialSelected={jump.training} initialCreate={jump.create}/>}
       {page==='reports'&&manager&&<ReportsPage key={jump.key} notify={notify} initialSelected={jump.employee}/>}
+      {page==='units'&&manager&&<UnitsPage key={jump.key} notify={notify} onOpenTraining={id=>nav('trainings',{training:id})} onOpenEmployee={id=>nav('reports',{employee:id})}/>}
       {page==='users'&&user.role==='admin'&&<UsersPage users={users} currentUser={user} onAdd={reload} onUpdate={reload} notify={notify}/>}
       <footer className="footer">© {new Date().getFullYear()} EgeTest <span>·</span> Kalite ve Eğitim Portalı <span className="footer-right">v1.0</span></footer>
     </main></div>

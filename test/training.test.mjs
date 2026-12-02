@@ -218,6 +218,47 @@ test('Eğitim ve sınav: eski şema taşıma, atama, dosya, ilerleme, sınav, ra
     const dashS=(await request('GET','/dashboard',null,staff)).data;
     assert.equal(dashS.quality,undefined);
     assert.ok(dashS.me.upcoming.length>=1);
+
+    // Birimler: varsayılan birimler, çoklu birim üyeliği, birime / herkese atama, sonradan katılana otomatik atama.
+    const units=(await request('GET','/units',null,quality)).data.units;
+    assert.ok(['Laboratuvar','Raporlama','Analiz','Numune Alımı – Emisyon','Numune Alımı – Su','İSG'].every(n=>units.some(u=>u.name===n)));
+    assert.equal((await request('POST','/units',{name:'Kalibrasyon'},staff)).status,403);
+    const newUnit=await request('POST','/units',{name:'Kalibrasyon'},quality);
+    assert.equal(newUnit.status,201);
+    assert.equal((await request('POST','/units',{name:'kalibrasyon'},quality)).status,409,'aynı ad tekrar eklenemez');
+    const lab=units.find(u=>u.name==='Laboratuvar').id,isg=units.find(u=>u.name==='İSG').id;
+    const multi=await request('POST','/users',{username:'cok.birimli',fullName:'Çok Birimli',password:'test-password-123',role:'personnel',unitIds:[lab,isg]},admin);
+    assert.equal(multi.status,201,JSON.stringify(multi.data));
+    assert.equal(multi.data.user.units.length,2);
+    const ut=(await request('POST','/trainings',{title:'Laboratuvar Güvenliği',status:'published'},quality)).data.id;
+    const tg=await request('POST','/trainings/'+ut+'/targets',{unitIds:[lab],dueDate:'2099-03-01'},quality);
+    assert.equal(tg.status,200,JSON.stringify(tg.data));
+    assert.equal(tg.data.added,1);
+    const multiCookie=await login('cok.birimli','test-password-123');
+    const mine=(await request('GET','/trainings',null,multiCookie)).data.trainings.find(t=>t.id===ut);
+    assert.ok(mine&&mine.assigned,'birim üyesine atanmalı');
+    // Birime sonradan eklenen kişiye kural otomatik uygulanır
+    const put=await request('PUT','/units/'+lab+'/members',{userIds:[multi.data.user.id,p2.id]},quality);
+    assert.equal(put.data.assignmentsAdded,1);
+    assert.ok((await request('GET','/trainings',null,other)).data.trainings.some(t=>t.id===ut));
+    // Herkese atama: aktif personelin hepsi
+    const everyone=await request('POST','/trainings/'+ut+'/targets',{all:true},quality);
+    assert.ok(everyone.data.added>=1);
+    assert.ok((await request('GET','/trainings',null,staff)).data.trainings.some(t=>t.id===ut&&t.assigned));
+    // Kural silinse de kişisel atamalar kalır
+    const detailT=(await request('GET','/trainings/'+ut,null,quality)).data.training;
+    assert.equal(detailT.targets.length,2);
+    await request('DELETE','/trainings/'+ut+'/targets/'+detailT.targets[0].id,{},quality);
+    assert.ok((await request('GET','/trainings',null,staff)).data.trainings.some(t=>t.id===ut&&t.assigned));
+    // Herkes kuralı silindiyse yeni personele uygulanmaz; birim kuralı sürer
+    const unitDetail=(await request('GET','/units/'+lab,null,quality)).data;
+    assert.equal(unitDetail.members.length,2);
+    assert.equal(unitDetail.trainings[0].trainingId,ut);
+    const repUnits=(await request('GET','/reports/employees',null,quality)).data.employees.find(e=>e.id===multi.data.user.id);
+    assert.equal(repUnits.units.length,2);
+    assert.ok((await request('GET','/dashboard',null,quality)).data.quality.units.some(u=>u.name==='Laboratuvar'));
+    const csv2=await request('GET','/reports/export.csv',null,quality);
+    assert.match(csv2.data,/Birim: Laboratuvar|Herkes/);
     void p2;
   }finally{
     if(server.exitCode===null){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r));}

@@ -91,17 +91,18 @@ export function QualityDashboard({user,notify,onOpenEmployee,onOpenTraining,onGo
 
       <div className="portal-side">
         <section className="panel portal-panel">
-          <div className="panel-header"><div><span className="eyebrow">DEPARTMANLAR</span><h2>Tamamlanma durumu</h2></div></div>
-          <div className="dept-bars">{q.departments.map(d=>{const p=d.total?Math.round(d.completed/d.total*100):0;return <div key={d.name} className="dept-row">
+          <div className="panel-header"><div><span className="eyebrow">BİRİMLER</span><h2>Birim bazında tamamlanma</h2></div>
+            <button className="text-button" onClick={()=>onGo('units')}>Birimler <ArrowRight size={14}/></button></div>
+          <div className="dept-bars">{q.units.map(d=>{const p=d.total?Math.round(d.completed/d.total*100):0;return <div key={d.name} className="dept-row">
             <div className="dept-top"><strong>{d.name}</strong><span>{d.completed}/{d.total}{d.overdue>0&&<em> · {d.overdue} geciken</em>}</span></div>
             <div className="dept-track"><i style={{width:p+'%'}}/></div><b>%{p}</b></div>;})}
-            {!q.departments.length&&<p className="muted-small">Henüz atama yok.</p>}</div>
+            {!q.units.length&&<p className="muted-small">Henüz atama yok.</p>}</div>
         </section>
         <section className="panel portal-panel quick">
           <div className="panel-header"><div><span className="eyebrow">KISAYOLLAR</span><h2>Hızlı işlemler</h2></div></div>
           <div className="quick-grid">
             <button onClick={onNewTraining}><GraduationCap size={18}/><span>Eğitim oluştur</span></button>
-            <button onClick={()=>onGo('trainings')}><ListChecks size={18}/><span>Sınav hazırla</span></button>
+            <button onClick={()=>onGo('units')}><Users size={18}/><span>Birime eğitim ata</span></button>
             <button onClick={()=>onGo('methods')}><BookOpen size={18}/><span>Metot ekle / düzenle</span></button>
             <a href={base+'/reports/export.csv'}><Download size={18}/><span>Excel raporu</span></a>
           </div>
@@ -136,7 +137,7 @@ export function EmployeeHome({user,notify,onOpenTraining,onGo}){
   return <div className="portal">
     <section className="portal-hero">
       <div className="hero-copy">
-        <span className="hero-date">EgeTest Kalite ve Eğitim Portalı</span>
+        <span className="hero-date">{user.units?.length?user.units.map(u=>u.name).join(' · '):'EgeTest Kalite ve Eğitim Portalı'}</span>
         <h1>{greet()}, {firstName(user.fullName)}</h1>
         <p>{m.total?<>Sana atanan <b>{m.total}</b> eğitimden <b>{m.completed}</b> tanesini tamamladın.{left>0?<> Sırada <b>{left}</b> eğitim var{m.overdue>0&&<>, <b>{m.overdue}</b> tanesinin süresi geçti</>}.</>:' Tebrikler, hepsi tamam!'}</>:'Şu anda sana atanmış bir eğitim yok.'}
           {m.openAll>0&&<> Ayrıca herkese açık <b>{m.openAll}</b> eğitim var.</>}</p>

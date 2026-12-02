@@ -23,8 +23,19 @@ const users=[
   {id:'u-zeynep',username:'zeynep.kaya',fullName:'Zeynep Kaya',role:'personnel',active:true,employeeNo:'L-201',department:'Laboratuvar'},
   {id:'u-ali',username:'ali.celik',fullName:'Ali Çelik',role:'personnel',active:true,employeeNo:'S-102',department:'Saha'},
   {id:'u-elif',username:'elif.sahin',fullName:'Elif Şahin',role:'personnel',active:true,employeeNo:'L-202',department:'Laboratuvar'},
-  {id:'u-burak',username:'burak.arslan',fullName:'Burak Arslan',role:'personnel',active:true,employeeNo:'S-103',department:'Saha'}
+  {id:'u-burak',username:'burak.arslan',fullName:'Burak Arslan',role:'personnel',active:true,employeeNo:'S-103',department:'Saha'},
+  {id:'u-selin',username:'selin.ozturk',fullName:'Selin Öztürk',role:'personnel',active:true,employeeNo:'R-301',department:''},
+  {id:'u-can',username:'can.yildiz',fullName:'Can Yıldız',role:'personnel',active:true,employeeNo:'A-401',department:''}
 ];
+// Birimler ve üyelikler (bir personel birden fazla birimde olabilir)
+const units=[['un-lab','Laboratuvar'],['un-rap','Raporlama'],['un-ana','Analiz'],['un-emi','Numune Alımı – Emisyon'],['un-su','Numune Alımı – Su'],['un-isg','İSG']]
+  .map(([id,name])=>({id,name,description:'',createdAt:new Date(Date.now()-120*86400000).toISOString()}));
+const userUnitPairs=[['u-mehmet','un-emi'],['u-mehmet','un-isg'],['u-zeynep','un-lab'],['u-zeynep','un-ana'],['u-ali','un-emi'],['u-ali','un-su'],
+  ['u-elif','un-lab'],['u-elif','un-rap'],['u-burak','un-su'],['u-burak','un-isg'],['u-selin','un-rap'],['u-can','un-ana'],['u-can','un-lab']];
+const unitsOf=userId=>userUnitPairs.filter(p=>p[0]===userId).map(p=>units.find(u=>u.id===p[1])).filter(Boolean)
+  .sort((a,b)=>a.name.localeCompare(b.name,'tr')).map(u=>({id:u.id,name:u.name}));
+const withUnits=u=>({...u,units:unitsOf(u.id)});
+const targets=[]; // {id,trainingId,unitId,allUsers,dueDate,assignedAt}
 const DOC_HTML=`<h1>ISO/IEC 17025 Farkındalık Notları</h1>
 <p>Bu doküman, laboratuvarımızın <strong>TS EN ISO/IEC 17025:2017</strong> kapsamındaki temel sorumluluklarını özetler. Tüm personel yılda bir kez bu eğitimi tamamlamakla yükümlüdür.</p>
 <h2>1. Tarafsızlık ve gizlilik</h2>
@@ -119,6 +130,16 @@ const methods=defaultMethods.map(m=>({...m,version:1,updated_at:iso(-90)}));
     files:[],createdAt:iso(-4),updatedAt:iso(-4)});
   ['u-mehmet','u-ali','u-burak'].forEach(u=>AS('t-k01',u,5,-4,{reason:'Metot revize edildi'}));
   P('u-ali','t-k01',1,9,-3,-3,-3);}
+// Birim / herkes kuralları: KKD herkese, 17025 lab-analiz-raporlama birimlerine, baca talimatı emisyon numune birimine.
+targets.push({id:'g1',trainingId:'t-kkd',unitId:null,allUsers:true,dueDate:dateOnly(10),assignedAt:iso(-12)},
+  {id:'g2',trainingId:'t-17025',unitId:'un-lab',allUsers:false,dueDate:dateOnly(20),assignedAt:iso(-9)},
+  {id:'g3',trainingId:'t-17025',unitId:'un-ana',allUsers:false,dueDate:dateOnly(20),assignedAt:iso(-9)},
+  {id:'g4',trainingId:'t-17025',unitId:'un-rap',allUsers:false,dueDate:dateOnly(20),assignedAt:iso(-9)},
+  {id:'g5',trainingId:'t-baca',unitId:'un-emi',allUsers:false,dueDate:dateOnly(-3),assignedAt:iso(-20)});
+for(const a of assignments){
+  if(a.trainingId==='t-kkd')a.source='all';
+  else{const g=targets.find(t=>t.trainingId===a.trainingId&&t.unitId&&userUnitPairs.some(p=>p[0]===a.userId&&p[1]===t.unitId));a.source=g?'unit:'+g.unitId:'';}
+}
 const fieldSessions=[];
 
 // ---------------- Oturum (rol, adres çubuğundaki #rol ile korunur) ----------------
@@ -183,7 +204,8 @@ function reportRows(filter){
     if(t.status==='archived'||!filter(u,t))continue;
     const a=assigned(t.id,u.id),p=prog(u.id,t.id);if(!a&&!p)continue;
     const s=statusOf(u.id,t);
-    rows.push({userId:u.id,fullName:u.fullName,username:u.username,employeeNo:u.employeeNo,department:u.department,
+    rows.push({userId:u.id,fullName:u.fullName,username:u.username,employeeNo:u.employeeNo,department:unitsOf(u.id).map(x=>x.name).join(', '),
+      units:unitsOf(u.id).map(x=>x.name),source:a?.source||'',
       trainingId:t.id,title:t.title,category:t.category,assigned:!!a,dueDate:a?.dueDate||null,viewCount:p?.viewCount||0,
       secondsSpent:p?.secondsSpent||0,firstViewedAt:p?.firstViewedAt||null,lastViewedAt:p?.lastViewedAt||null,
       completedAt:p?.completedAt||null,hasExam:!!s.e,attemptCount:s.sub.length,bestScore:s.best,
@@ -198,9 +220,9 @@ const routes=[
   ['POST','/login',(b)=>{
     const u=users.find(x=>x.username===String(b?.username||'').trim().toLowerCase());
     if(!u||!u.active||!b?.password)fail(401,'Kullanıcı adı veya şifre hatalı. (Demo: listedeki bir kullanıcı adı ve herhangi bir şifre)');
-    currentId=u.id;return {user:{...u}};}],
+    currentId=u.id;return {user:withUnits(u)};}],
   ['POST','/logout',()=>{currentId=null;history.replaceState(null,'',location.pathname);return {ok:true};}],
-  ['GET','/me',()=>({user:{...need()}})],
+  ['GET','/me',()=>({user:withUnits(need())})],
   ['GET','/overview',()=>{const u=need();
     const open=trainings.filter(t=>t.status==='published'&&(t.audience==='all'||assigned(t.id,u.id))&&!prog(u.id,t.id)?.completedAt).length;
     return {methods:methods.length,users:users.filter(x=>x.active).length,
@@ -228,16 +250,58 @@ const routes=[
       status:'in_progress',checks:{},notes:'',created_at:ts,updated_at:ts});return {id};}],
   ['PATCH','/field-sessions/:id',(b,p)=>{const s=fieldSessions.find(x=>x.id===p.id);
     Object.assign(s,{checks:b.checks,notes:b.notes,status:b.status,updated_at:new Date().toISOString()});return {ok:true};}],
-  ['GET','/users',()=>{needManager();return {users:clone(users).sort((a,b)=>a.fullName.localeCompare(b.fullName,'tr'))};}],
+  ['GET','/users',()=>{needManager();return {users:users.map(withUnits).sort((a,b)=>a.fullName.localeCompare(b.fullName,'tr'))};}],
   ['POST','/users',(b)=>{const u=need();if(u.role!=='admin')fail(403,'Yönetici yetkisi gerekiyor.');
     if(!/^[a-z0-9_.-]{3,32}$/.test(b.username||'')||!b.fullName||String(b.password||'').length<10)
       fail(400,'Kullanıcı adı (3–32), ad soyad ve en az 10 karakterli şifre gerekli.');
     if(users.some(x=>x.username===b.username))fail(409,'Bu kayıt zaten mevcut.');
-    const n={id:uid(),username:b.username,fullName:b.fullName,role:b.role,active:true,employeeNo:b.employeeNo||'',department:b.department||''};
-    users.push(n);return {user:n};}],
+    const n={id:uid(),username:b.username,fullName:b.fullName,role:b.role,active:true,employeeNo:b.employeeNo||'',department:''};
+    (b.unitIds||[]).forEach(id=>userUnitPairs.push([n.id,id]));
+    users.push(n);applyTargets({userId:n.id});return {user:withUnits(n)};}],
   ['PATCH','/users/:id',(b,p)=>{const u=need();if(u.role!=='admin')fail(403,'Yönetici yetkisi gerekiyor.');
     const x=users.find(y=>y.id===p.id);
-    for(const k of ['fullName','employeeNo','department','role','active'])if(b[k]!==undefined)x[k]=b[k];return {ok:true};}],
+    for(const k of ['fullName','employeeNo','role','active'])if(b[k]!==undefined)x[k]=b[k];
+    if(b.unitIds){for(let i=userUnitPairs.length-1;i>=0;i--)if(userUnitPairs[i][0]===x.id)userUnitPairs.splice(i,1);
+      b.unitIds.forEach(id=>userUnitPairs.push([x.id,id]));applyTargets({userId:x.id});}
+    return {ok:true};}],
+  ['GET','/units',()=>{const u=need();const list=units.map(n=>({id:n.id,name:n.name,description:n.description,
+      memberCount:membersOf({unitId:n.id}).length,trainingCount:targets.filter(g=>g.unitId===n.id).length,
+      members:userUnitPairs.filter(p=>p[1]===n.id).map(p=>users.find(x=>x.id===p[0])).filter(x=>x?.active).map(x=>({id:x.id,fullName:x.fullName}))}))
+      .sort((a,b)=>a.name.localeCompare(b.name,'tr'));
+    return {units:isManager(u)?list:list.map(({id,name})=>({id,name}))};}],
+  ['GET','/units/:id',(b,p)=>{needManager();const n=units.find(x=>x.id===p.id);if(!n)fail(404,'Birim bulunamadı.');
+    const ids=userUnitPairs.filter(x=>x[1]===n.id).map(x=>x[0]);
+    const rows=reportRows(u=>ids.includes(u.id)).filter(r=>r.assigned);
+    return {unit:{id:n.id,name:n.name,description:n.description},
+      members:ids.map(id=>users.find(x=>x.id===id)).filter(Boolean).sort((a,b)=>a.fullName.localeCompare(b.fullName,'tr')).map(m=>{const mine=rows.filter(r=>r.userId===m.id);
+        return {id:m.id,fullName:m.fullName,username:m.username,employeeNo:m.employeeNo,role:m.role,active:m.active,units:unitsOf(m.id),
+          assigned:mine.length,completed:mine.filter(r=>r.status==='completed').length,overdue:mine.filter(r=>r.overdue).length};}),
+      trainings:targets.filter(g=>g.unitId===n.id).map(g=>{const t=trainings.find(x=>x.id===g.trainingId);const r=rows.filter(x=>x.trainingId===g.trainingId);
+        return {targetId:g.id,trainingId:t.id,title:t.title,category:t.category,dueDate:g.dueDate,assignedAt:g.assignedAt,total:r.length,
+          completed:r.filter(x=>x.status==='completed').length,overdue:r.filter(x=>x.overdue).length};})};}],
+  ['POST','/units',(b)=>{needManager();const name=String(b.name||'').trim();if(!name)fail(400,'Birim adı gerekli.');
+    if(units.some(u=>u.name.toLocaleLowerCase('tr-TR')===name.toLocaleLowerCase('tr-TR')))fail(409,'Bu kayıt zaten mevcut.');
+    const n={id:uid(),name,description:String(b.description||''),createdAt:new Date().toISOString()};units.push(n);return {id:n.id};}],
+  ['PATCH','/units/:id',(b,p)=>{needManager();const n=units.find(x=>x.id===p.id);const name=String(b.name||'').trim();if(!name)fail(400,'Birim adı gerekli.');
+    n.name=name;n.description=String(b.description||'');return {ok:true};}],
+  ['DELETE','/units/:id',(b,p)=>{needManager();const i=units.findIndex(x=>x.id===p.id);units.splice(i,1);
+    for(let k=userUnitPairs.length-1;k>=0;k--)if(userUnitPairs[k][1]===p.id)userUnitPairs.splice(k,1);
+    for(let k=targets.length-1;k>=0;k--)if(targets[k].unitId===p.id)targets.splice(k,1);return {ok:true};}],
+  ['PUT','/units/:id/members',(b,p)=>{needManager();const before=new Set(userUnitPairs.filter(x=>x[1]===p.id).map(x=>x[0]));
+    for(let k=userUnitPairs.length-1;k>=0;k--)if(userUnitPairs[k][1]===p.id)userUnitPairs.splice(k,1);
+    let added=0;for(const id of new Set(b.userIds)){userUnitPairs.push([id,p.id]);if(!before.has(id))added+=applyTargets({userId:id});}
+    return {ok:true,assignmentsAdded:added};}],
+  ['POST','/trainings/:id/targets',(b,p)=>{const u=needManager();const t=trainings.find(x=>x.id===p.id);
+    const unitIds=b.unitIds||[];if(!b.all&&!unitIds.length)fail(400,'Birim seçin veya "Herkes"i işaretleyin.');
+    let added=0;
+    for(const w of [...(b.all?[{unitId:null,allUsers:true}]:[]),...unitIds.map(id=>({unitId:id,allUsers:false}))]){
+      let g=targets.find(x=>x.trainingId===t.id&&(w.allUsers?x.allUsers:x.unitId===w.unitId));
+      if(g)g.dueDate=b.dueDate||null;else{g={id:uid(),trainingId:t.id,...w,dueDate:b.dueDate||null,assignedAt:new Date().toISOString(),by:u.id};targets.push(g);}
+      added+=applyTargets({targetId:g.id});}
+    if(t.status==='draft')t.status='published';
+    return {ok:true,added,targets:targetsOut(t.id)};}],
+  ['DELETE','/trainings/:id/targets/:tid',(b,p)=>{needManager();const i=targets.findIndex(x=>x.id===p.tid&&x.trainingId===p.id);
+    if(i<0)fail(404,'Kural bulunamadı.');targets.splice(i,1);return {ok:true,targets:targetsOut(p.id)};}],
 
   ['GET','/trainings',()=>{const u=need();const manager=isManager(u);
     return {trainings:trainings.filter(t=>canView(u,t)).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)).map(t=>{
@@ -257,7 +321,8 @@ const routes=[
       cycle:a?.cycle||null,assignReason:a?.reason||'',reassignedAt:a?.cycle>1?a.cycleStartedAt:null,
       exam:manager?fullExam(e):(e?.active?publicExam(e):null),
       attempts:e?userAttempts(e.id,u.id).filter(x=>x.startedAt>=cycleStart(t.id,u.id)).map(closeExpired).map(summary):[],
-      ...(manager?{assignments:assignments.filter(x=>x.trainingId===t.id).map(x=>({userId:x.userId,dueDate:x.dueDate,assignedAt:x.assignedAt,cycle:x.cycle}))}:{})}};}],
+      ...(manager?{assignments:assignments.filter(x=>x.trainingId===t.id).map(x=>({userId:x.userId,dueDate:x.dueDate,assignedAt:x.assignedAt,cycle:x.cycle,source:x.source||''})),
+        targets:targetsOut(t.id)}:{})}};}],
   ['POST','/trainings/:id/assign',(b,p)=>{const u=needManager();const t=trainings.find(x=>x.id===p.id);
     if(!b.userIds?.length)fail(400,'Personel seçin.');if(b.restart&&!String(b.reason||'').trim())fail(400,'Tekrar atama için gerekçe yazın.');
     if(t.status==='draft')t.status='published';
@@ -319,14 +384,14 @@ const routes=[
   ['GET','/reports/employees',()=>{needManager();const rows=reportRows(()=>true);
     return {employees:users.map(u=>{const r=rows.filter(x=>x.userId===u.id);const scores=r.filter(x=>x.bestScore!==null).map(x=>x.bestScore);
       const last=r.flatMap(x=>[x.lastViewedAt,x.lastExamAt]).filter(Boolean).sort().pop()||null;
-      return {id:u.id,username:u.username,fullName:u.fullName,employeeNo:u.employeeNo,department:u.department,role:u.role,active:u.active,
+      return {id:u.id,username:u.username,fullName:u.fullName,employeeNo:u.employeeNo,department:'',units:unitsOf(u.id),role:u.role,active:u.active,
         assigned:r.filter(x=>x.assigned).length,completed:r.filter(x=>x.status==='completed').length,
         inProgress:r.filter(x=>x.status==='in_progress'||x.status==='exam_pending').length,notStarted:r.filter(x=>x.status==='not_started').length,
         overdue:r.filter(x=>x.overdue).length,examsPassed:r.filter(x=>x.hasExam&&x.attemptCount&&x.examPassed).length,
         examsFailed:r.filter(x=>x.hasExam&&x.attemptCount&&!x.examPassed).length,secondsSpent:r.reduce((n,x)=>n+x.secondsSpent,0),
         lastActivity:last,averageScore:scores.length?Math.round(scores.reduce((a,b)=>a+b,0)/scores.length):null};})};}],
   ['GET','/reports/employees/:id',(b,p)=>{needManager();const u=users.find(x=>x.id===p.id);
-    return {employee:{...u},trainings:reportRows(x=>x.id===u.id),
+    return {employee:withUnits(u),trainings:reportRows(x=>x.id===u.id),
       history:history.filter(h=>h.userId===u.id).sort((a,b)=>b.closedAt.localeCompare(a.closedAt))
         .map(h=>({...h,title:trainings.find(t=>t.id===h.trainingId)?.title})),
       attempts:attempts.filter(a=>a.userId===u.id).sort((a,b)=>b.startedAt.localeCompare(a.startedAt)).map(a=>{
@@ -335,6 +400,25 @@ const routes=[
   ['GET','/reports/trainings/:id',(b,p)=>{needManager();const t=trainings.find(x=>x.id===p.id);
     return {training:{id:t.id,title:t.title},rows:reportRows((u,x)=>x.id===t.id)};}]
 ];
+function membersOf(g){
+  return g.allUsers?users.filter(u=>u.active&&u.role!=='admin').map(u=>u.id)
+    :userUnitPairs.filter(p=>p[1]===g.unitId).map(p=>p[0]).filter(id=>users.find(u=>u.id===id)?.active);
+}
+function applyTargets({userId=null,targetId=null}={}){
+  let added=0;
+  for(const g of targets){
+    if(targetId&&g.id!==targetId)continue;
+    const t=trainings.find(x=>x.id===g.trainingId);if(!t||t.status==='archived')continue;
+    for(const id of membersOf(g)){
+      if(userId&&id!==userId)continue;
+      if(assigned(t.id,id))continue;
+      assignments.push({trainingId:t.id,userId:id,dueDate:g.dueDate,assignedAt:new Date().toISOString(),cycle:1,cycleStartedAt:null,reason:'',source:g.allUsers?'all':'unit:'+g.unitId});added++;
+    }
+  }
+  return added;
+}
+const targetsOut=tid=>targets.filter(g=>g.trainingId===tid).map(g=>({id:g.id,unitId:g.unitId,allUsers:g.allUsers,dueDate:g.dueDate,assignedAt:g.assignedAt,
+  unitName:units.find(u=>u.id===g.unitId)?.name||null,memberCount:membersOf(g).length})).sort((a,b)=>(b.allUsers-a.allUsers)||String(a.unitName).localeCompare(String(b.unitName),'tr'));
 function assignUsers(trainingId,userIds,{dueDate,reason,restart},actor){
   const ts=new Date().toISOString();let created=0,restarted=0,updated=0;const t=trainings.find(x=>x.id===trainingId);const e=examOf(trainingId,true);
   for(const userId of userIds){
@@ -347,7 +431,7 @@ function assignUsers(trainingId,userIds,{dueDate,reason,restart},actor){
       if(pi>=0)progress.splice(pi,1);
       if(e)attempts.filter(x=>x.examId===e.id&&x.userId===userId&&!x.submittedAt).forEach(x=>grade(x,x.answers));}
     if(a){Object.assign(a,{cycle:a.cycle+1,cycleStartedAt:ts,assignedAt:ts,dueDate,reason});restarted++;}
-    else{assignments.push({trainingId,userId,dueDate,assignedAt:ts,cycle:pr?2:1,cycleStartedAt:ts,reason});pr?restarted++:created++;}
+    else{assignments.push({trainingId,userId,dueDate,assignedAt:ts,cycle:pr?2:1,cycleStartedAt:ts,reason,source:''});pr?restarted++:created++;}
   }
   return {created,restarted,updated};
 }
@@ -365,7 +449,7 @@ function dashboard(){
     const rows=reportRows(x=>active.has(x.id)).filter(r=>r.assigned);
     const tried=rows.filter(r=>r.hasExam&&r.attemptCount);const scored=rows.filter(r=>r.bestScore!==null);
     const depts=new Map();
-    for(const r of rows){const d=r.department||'Departmansız';const x=depts.get(d)||{name:d,total:0,completed:0,overdue:0};x.total++;if(r.status==='completed')x.completed++;if(r.overdue)x.overdue++;depts.set(d,x);}
+    for(const r of rows)for(const d of (r.units.length?r.units:['Birimsiz'])){const x=depts.get(d)||{name:d,total:0,completed:0,overdue:0};x.total++;if(r.status==='completed')x.completed++;if(r.overdue)x.overdue++;depts.set(d,x);}
     const attention=[];
     for(const r of rows){const base={userId:r.userId,fullName:r.fullName,department:r.department,trainingId:r.trainingId,title:r.title,dueDate:r.dueDate};
       if(r.overdue)attention.push({...base,kind:'overdue',date:r.dueDate});
@@ -383,11 +467,12 @@ function dashboard(){
       averageScore:scored.length?Math.round(scored.reduce((n,r)=>n+r.bestScore,0)/scored.length):null,
       retraining:rows.filter(r=>(r.cycle||1)>1&&r.status!=='completed').length,
       published:trainings.filter(t=>t.status==='published').length,drafts:trainings.filter(t=>t.status==='draft').length},
-      departments:[...depts.values()].sort((a,b)=>a.name.localeCompare(b.name,'tr')),attention:attention.slice(0,12),attentionTotal:attention.length,activity};
+      units:[...depts.values()].sort((a,b)=>a.name.localeCompare(b.name,'tr')),attention:attention.slice(0,12),attentionTotal:attention.length,activity};
   }
   return out;
 }
 routes.push(['GET','/dashboard',()=>dashboard()]);
+applyTargets(); // yeni personele (Selin, Can) kuralları uygula
 function match(method,url){
   const path=url.split('?')[0];
   for(const [m,pattern,handler] of routes){
