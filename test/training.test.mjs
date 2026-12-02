@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -12,7 +12,7 @@ async function startServer(directory){
   const server=spawn(process.execPath,['server/index.mjs'],{
     cwd:process.cwd(),
     env:{...process.env,NODE_ENV:'development',PORT:String(port),
-      DATABASE_PATH:join(directory,'labcore.sqlite'),UPLOAD_DIR:join(directory,'uploads'),MAX_UPLOAD_MB:'1',
+      DATABASE_PATH:join(directory,'labcore.sqlite'),UPLOAD_DIR:join(directory,'uploads'),MAX_UPLOAD_MB:'1',SOFFICE_PATH:'none',
       ADMIN_USERNAME:'admin',ADMIN_PASSWORD:'test-strong-admin-password',APP_ORIGIN:'http://localhost:5173'},
     stdio:['ignore','pipe','pipe']
   });
@@ -86,6 +86,12 @@ test('Eğitim ve sınav: eski şema taşıma, atama, dosya, ilerleme, sınav, ra
     const up=await request('POST','/trainings/'+tid+'/files?name=sunum.pdf',pdf,quality,{'content-type':'application/octet-stream'});
     assert.equal(up.status,201,JSON.stringify(up.data));
     const fileId=up.data.file.id;
+    // Word belgesi: LibreOffice olmadan da sayfa içi görünüm (HTML) üretilir, orijinali indirme olarak kalır.
+    const docx=new Uint8Array(readFileSync('test/fixtures/ornek-talimat.docx'));
+    const word=await request('POST','/trainings/'+tid+'/files?name=talimat.docx',docx,quality,{'content-type':'application/octet-stream'});
+    assert.equal(word.status,201,JSON.stringify(word.data));
+    assert.equal(word.data.file.kind,'office');
+    assert.equal(word.data.file.preview,'html');
 
     // Atanmamış personel göremez
     assert.equal((await request('GET','/trainings/'+tid,null,staff)).status,404);
@@ -98,7 +104,15 @@ test('Eğitim ve sınav: eski şema taşıma, atama, dosya, ilerleme, sınav, ra
     assert.equal(list[0].overdue,true);
     assert.equal((await request('GET','/trainings',null,other)).data.trainings.length,0);
     assert.equal((await request('GET','/trainings?q=koruyucu',null,quality)).data.trainings.length,1);
+    assert.equal((await request('GET','/trainings',null,quality)).data.trainings[0].publishStatus,'published');
     assert.equal((await request('GET','/trainings?q=yokboyle',null,quality)).data.trainings.length,0);
+    const preview=await request('GET','/files/'+word.data.file.id+'/preview',null,staff);
+    assert.equal(preview.status,200);
+    assert.match(preview.headers.get('content-type'),/text\/plain/,'HTML önizleme doğrudan sayfa olarak sunulmamalı');
+    assert.match(preview.data,/Baca Gazı Ölçüm Talimatı/);
+    assert.match(preview.data,/<table/);
+    assert.match((await request('GET','/files/'+word.data.file.id,null,staff)).headers.get('content-disposition'),/^attachment/);
+    assert.equal((await request('GET','/files/'+word.data.file.id+'/preview',null,other)).status,404);
     const file=await request('GET','/files/'+fileId,null,staff);
     assert.equal(file.status,200);
     assert.equal(file.headers.get('content-type'),'application/pdf');

@@ -7,6 +7,8 @@ import {
 import { api } from './api.js';
 import { niceDate, niceDateTime, roleLabel, Pill, SectionHeading, Empty } from './ui.jsx';
 import './training.css';
+const PdfViewer=React.lazy(()=>import('./PdfViewer.jsx'));
+const Pdf=props=><React.Suspense fallback={<div className="spinner center-spinner"/>}><PdfViewer {...props}/></React.Suspense>;
 
 const base=import.meta.env.BASE_URL.replace(/\/$/,'')+'/api';
 const fileUrl=f=>base+f.url;
@@ -18,8 +20,8 @@ const STATUS={
   completed:{label:'Tamamlandı',tone:'green'}
 };
 const PUBLISH={draft:{label:'Taslak',tone:'amber'},published:{label:'Yayında',tone:'green'},archived:{label:'Arşiv',tone:'neutral'}};
-const KIND_ICON={video:Video,pdf:Presentation,image:Presentation,audio:Video,download:Download};
-const KIND_LABEL={video:'Video',pdf:'Slayt / PDF',image:'Görsel slayt',audio:'Ses',download:'Dosya'};
+const KIND_ICON={video:Video,pdf:Presentation,image:Presentation,audio:Video,office:FileText,download:Download};
+const KIND_LABEL={video:'Video',pdf:'Slayt / PDF',image:'Görsel slayt',audio:'Ses',office:'Word / Office',download:'Dosya'};
 export const duration=seconds=>{
   const m=Math.round((seconds||0)/60);
   if(!seconds)return '—';
@@ -50,6 +52,53 @@ function RichText({text}){
   return <div className="rich-text">{blocks}</div>;
 }
 
+// Word belgesinden üretilen HTML yalnızca izin verilen etiketlerle çizilir (innerHTML kullanılmaz).
+const DOC_TAGS=new Set(['p','h1','h2','h3','h4','h5','h6','strong','b','em','i','u','s','sub','sup','ul','ol','li','table','thead','tbody','tr','td','th','br','a','img','blockquote']);
+function docNode(node,key){
+  if(node.nodeType===3)return node.textContent;
+  if(node.nodeType!==1)return null;
+  const tag=node.tagName.toLowerCase();
+  const children=[...node.childNodes].map((c,i)=>docNode(c,i));
+  if(!DOC_TAGS.has(tag))return <React.Fragment key={key}>{children}</React.Fragment>;
+  const props={key};
+  if(tag==='a'){const href=node.getAttribute('href')||'';if(!/^(https?:|mailto:)/i.test(href))return <React.Fragment key={key}>{children}</React.Fragment>;
+    Object.assign(props,{href,target:'_blank',rel:'noreferrer noopener'});}
+  if(tag==='img'){const src=node.getAttribute('src')||'';if(!/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src))return null;
+    return <img key={key} src={src} alt={node.getAttribute('alt')||''}/>;}
+  if(tag==='br')return <br key={key}/>;
+  if(tag==='td'||tag==='th'){const c=+node.getAttribute('colspan'),r=+node.getAttribute('rowspan');if(c>1)props.colSpan=c;if(r>1)props.rowSpan=r;}
+  return React.createElement(tag,props,children.length?children:undefined);
+}
+function DocHtml({url}){
+  const [content,setContent]=useState(null);
+  useEffect(()=>{
+    fetch(url,{credentials:'same-origin'}).then(r=>r.ok?r.text():Promise.reject()).then(html=>{
+      const doc=new DOMParser().parseFromString(html,'text/html');
+      setContent([...doc.body.childNodes].map((n,i)=>docNode(n,i)));
+    }).catch(()=>setContent(false));
+  },[url]);
+  if(content===null)return <div className="spinner center-spinner"/>;
+  if(content===false)return <p className="muted table-empty">Belge yüklenemedi.</p>;
+  return <div className="doc-page">{content}</div>;
+}
+function OfficeViewer({file,trainingId,manager,notify,onChanged}){
+  const [busy,setBusy]=useState(false);
+  const previewUrl=base+'/files/'+file.id+'/preview';
+  const retry=async()=>{
+    setBusy(true);
+    try{await api('/trainings/'+trainingId+'/files/'+file.id+'/preview',{method:'POST',body:{}});notify('Önizleme oluşturuldu.');onChanged();}
+    catch(e){notify(e.message,true);}finally{setBusy(false);}
+  };
+  return <section className="panel media-panel"><div className="media-title"><FileText size={17}/> {file.name}
+    <a className="text-button" href={fileUrl(file)}>İndir <Download size={13}/></a>
+    {file.preview==='pdf'&&<a className="text-button" href={previewUrl} target="_blank" rel="noreferrer">Tam ekran <ExternalLink size={13}/></a>}</div>
+    {file.preview==='pdf'?<Pdf url={previewUrl} title={file.name}/>:
+     file.preview==='html'?<DocHtml url={previewUrl}/>:
+     <div className="no-preview"><FileText size={28}/><p>Bu belge için sayfa içi görünüm oluşturulamadı. İndirip açabilirsiniz.</p>
+       {manager&&<button className="btn btn-outline btn-small" disabled={busy} onClick={retry}>{busy?'Dönüştürülüyor...':'Önizlemeyi yeniden dene'}</button>}</div>}
+  </section>;
+}
+
 // ---------------- Eğitim listesi ----------------
 export function TrainingsPage({user,notify,initialFilter}){
   const manager=canManage(user);
@@ -67,8 +116,8 @@ export function TrainingsPage({user,notify,initialFilter}){
     const q=search.toLocaleLowerCase('tr-TR');
     return (trainings||[]).filter(t=>{
       if(q&&!(t.title+' '+t.description+' '+t.category).toLocaleLowerCase('tr-TR').includes(q))return false;
-      if(filter==='all')return manager?t.status!=='archived':true;
-      if(manager)return t.status===filter;
+      if(filter==='all')return manager?t.publishStatus!=='archived':true;
+      if(manager)return t.publishStatus===filter;
       if(filter==='todo')return t.status!=='completed';
       if(filter==='overdue')return t.overdue;
       return t.status==='completed';
@@ -86,7 +135,7 @@ export function TrainingsPage({user,notify,initialFilter}){
     {trainings===null?<div className="spinner center-spinner"/>:list.length?<div className="methods-grid">{list.map(t=>
       <button key={t.id} className="method-card training-card" onClick={()=>setSelected(t.id)}>
         <div className="method-card-top"><span className="method-icon"><GraduationCap size={22}/></span>
-          {manager?<Pill tone={PUBLISH[t.status].tone}>{PUBLISH[t.status].label}</Pill>:<StatusPill status={t.status} overdue={t.overdue}/>}</div>
+          {manager?<Pill tone={PUBLISH[t.publishStatus].tone}>{PUBLISH[t.publishStatus].label}</Pill>:<StatusPill status={t.status} overdue={t.overdue}/>}</div>
         <span className="method-code">{t.category||'Genel'}{t.dueDate&&' · Son tarih '+niceDate(t.dueDate)}</span>
         <h3>{t.title}</h3>
         <p>{t.description||'Açıklama yok.'}</p>
@@ -183,7 +232,8 @@ function TrainingView({id,user,notify,onBack}){
       {images.length>0&&<section className="panel media-panel"><div className="media-title"><Presentation size={17}/> Slaytlar</div><SlideViewer files={images}/></section>}
       {t.files.filter(f=>f.kind==='pdf').map(f=><section className="panel media-panel" key={f.id}>
         <div className="media-title"><Presentation size={17}/> {f.name}<a className="text-button" href={fileUrl(f)} target="_blank" rel="noreferrer">Tam ekran <ExternalLink size={13}/></a></div>
-        <iframe className="pdf-frame" src={fileUrl(f)} title={f.name}/></section>)}
+        <Pdf url={fileUrl(f)} title={f.name}/></section>)}
+      {t.files.filter(f=>f.kind==='office').map(f=><OfficeViewer key={f.id} file={f} trainingId={t.id} manager={manager} notify={notify} onChanged={load}/>)}
       {t.files.filter(f=>f.kind==='audio').map(f=><section className="panel media-panel" key={f.id}><div className="media-title">{f.name}</div><audio controls src={fileUrl(f)} className="audio-player"/></section>)}
       {t.files.some(f=>f.kind==='download')&&<section className="panel padded"><h3 className="small-title">Ek dosyalar</h3>
         {t.files.filter(f=>f.kind==='download').map(f=><a key={f.id} className="download-row" href={fileUrl(f)}><Download size={16}/><span>{f.name}</span><small>{fileSize(f.size)}</small></a>)}</section>}
@@ -322,6 +372,7 @@ function TrainingEditor({training,onClose,onSaved,onFilesChanged,notify}){
       const key=Math.random().toString(36).slice(2);
       setUploads(u=>[...u,{key,name:file.name,pct:0}]);
       const xhr=new XMLHttpRequest();
+      xhr.upload.onload=()=>setUploads(u=>u.map(x=>x.key===key?{...x,pct:100,converting:/\.(docx?|odt|rtf|pptx?|odp|xlsx?|ods)$/i.test(file.name)}:x));
       xhr.open('POST',base+'/trainings/'+training.id+'/files?name='+encodeURIComponent(file.name));
       xhr.setRequestHeader('Content-Type','application/octet-stream');
       xhr.upload.onprogress=e=>e.lengthComputable&&setUploads(u=>u.map(x=>x.key===key?{...x,pct:Math.round(e.loaded/e.total*100)}:x));
@@ -356,13 +407,13 @@ function TrainingEditor({training,onClose,onSaved,onFilesChanged,notify}){
       <label className="field-label">Kısa açıklama<textarea rows={2} value={draft.description} onChange={e=>set('description',e.target.value)}/></label>
       <label className="field-label">Eğitim metni <small>İsteğe bağlı · "# " başlık, "- " madde işareti</small><textarea rows={10} value={draft.body} onChange={e=>set('body',e.target.value)} placeholder={'# Amaç\nBu eğitimin amacı...\n\n- Madde 1\n- Madde 2'}/></label>
       <div className="editor-subtitle"><h3>Video, slayt ve dosyalar</h3>
-        <p>Video: MP4/WebM · Slayt: PowerPoint'i <b>PDF olarak kaydedip</b> yükleyin (veya slaytları PNG/JPG olarak) · Diğer: PPTX, DOCX, XLSX indirilebilir dosya olarak eklenir.</p></div>
+        <p>Video: MP4/WebM · Word, PowerPoint, Excel ve PDF dosyaları <b>doğrudan sayfada gösterilir</b> (orijinali indirilebilir kalır) · Slayt görselleri: PNG/JPG. Büyük belgelerin dönüştürülmesi birkaç saniye sürebilir.</p></div>
       {training?<>
         <label className="upload-zone" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();upload([...e.dataTransfer.files]);}}>
           <Upload size={22}/><span><strong>Dosya seç</strong> veya buraya sürükle</span>
-          <input type="file" multiple accept=".pdf,.mp4,.m4v,.webm,.mp3,.png,.jpg,.jpeg,.webp,.pptx,.ppt,.docx,.xlsx" onChange={e=>{upload([...e.target.files]);e.target.value='';}}/></label>
-        {uploads.map(u=><div key={u.key} className="file-row uploading"><Upload size={15}/><span>{u.name}</span><div className="tiny-progress"><i style={{width:u.pct+'%'}}/></div><small>%{u.pct}</small></div>)}
-        {files.map((f,i)=>{const I=KIND_ICON[f.kind]||FileText;return <div key={f.id} className="file-row"><I size={15}/><span>{f.name}</span><small>{KIND_LABEL[f.kind]} · {fileSize(f.size)}</small>
+          <input type="file" multiple accept=".pdf,.mp4,.m4v,.webm,.mp3,.png,.jpg,.jpeg,.webp,.docx,.doc,.odt,.rtf,.pptx,.ppt,.odp,.xlsx,.xls,.ods" onChange={e=>{upload([...e.target.files]);e.target.value='';}}/></label>
+        {uploads.map(u=><div key={u.key} className="file-row uploading"><Upload size={15}/><span>{u.name}</span><div className="tiny-progress"><i style={{width:u.pct+'%'}}/></div><small>{u.converting?'Sayfa görünümü hazırlanıyor...':'%'+u.pct}</small></div>)}
+        {files.map((f,i)=>{const I=KIND_ICON[f.kind]||FileText;return <div key={f.id} className="file-row"><I size={15}/><span>{f.name}</span><small>{KIND_LABEL[f.kind]}{f.kind==='office'&&(f.preview?' · sayfada görünür':' · önizleme yok')} · {fileSize(f.size)}</small>
           <button type="button" className="icon-button small" onClick={()=>move(i,-1)} disabled={i===0} aria-label="Yukarı"><ArrowUp size={14}/></button>
           <button type="button" className="icon-button small" onClick={()=>move(i,1)} disabled={i===files.length-1} aria-label="Aşağı"><ArrowDown size={14}/></button>
           <button type="button" className="icon-button small danger" onClick={()=>remove(f)} aria-label="Sil"><Trash2 size={14}/></button></div>;})}

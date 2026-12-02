@@ -275,7 +275,8 @@ registerTraining(app,{auth,fail,clean,wrap});
 app.use('/rehber/api',(req,res)=>fail(res,404,'API yolu bulunamadı.'));
 if(production){
   const dist=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../dist');
-  app.get('/rehber',(req,res)=>res.redirect(308,'/rehber/'));
+  // Express varsayılanında '/rehber' kuralı '/rehber/' adresini de yakalar; yalnızca eğik çizgisiz adresi yönlendir.
+  app.get('/rehber',(req,res,next)=>req.path==='/rehber'&&!req.originalUrl.split('?')[0].endsWith('/')?res.redirect(308,'/rehber/'):next());
   app.use('/rehber',express.static(dist,{index:false}));
   app.get('/rehber/*',(req,res)=>res.sendFile(path.join(dist,'index.html')));
 }else app.get('/',(req,res)=>res.redirect(302,'/rehber/'));

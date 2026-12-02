@@ -34,7 +34,9 @@ LABCORE Node servisi sadece localhost `127.0.0.1:4100` dinler. Ortak Nginx HTTPS
 | **Kalite sorumlusu** (`quality`) | Eğitim oluşturur (metin, video, PDF slayt, görsel slayt, ek dosya), sınav hazırlar, personele son tarihli atar, eğitim arar, personel bazında rapor ve sınav cevaplarını görür, CSV (Excel) indirir. Kullanıcı hesabı açamaz. |
 | **Yönetici** (`admin`) | Kalite yetkilerine ek olarak kullanıcı oluşturur, şifre/rol/sicil/departman yönetir. |
 
-- **İçerik türleri:** metin (`# başlık`, `- madde`), MP4/WebM video, PDF (PowerPoint → *Farklı kaydet → PDF* ile slayt), PNG/JPG slayt görselleri (oklarla gezilen slayt gösterisi), MP3, PPTX/DOCX/XLSX indirme dosyası.
+- **İçerik türleri:** metin (`# başlık`, `- madde`), MP4/WebM video, PDF, **Word (DOCX/DOC/ODT/RTF), PowerPoint (PPTX/PPT/ODP), Excel (XLSX/XLS/ODS)**, PNG/JPG slayt görselleri (oklarla gezilen slayt gösterisi), MP3.
+- **Office belgeleri sayfada açılır, indirme gerekmez.** Sunucuda LibreOffice kuruluysa belge yüklenirken birebir görünümle PDF'e çevrilir. Kurulu değilse Word (.docx) dosyaları metin, tablo ve resimleriyle gösterilir; PowerPoint/Excel ise indirme olarak kalır. Orijinal dosya her durumda "İndir" ile alınabilir.
+- PDF ve dönüştürülmüş belgeler tarayıcı eklentisi yerine sayfa içinde (pdf.js) çizilir; Android ve iPhone dahil her cihazda tüm sayfalar görünür.
 - **Takip:** görüntüleme sayısı, sekme açıkken geçirilen süre, ilk/son erişim, tamamlama tarihi. Video içeren eğitim ancak videolar (ileri sarılmadan) %90 izlendiğinde tamamlanabilir.
 - **Sınav:** çoktan seçmeli ve doğru/yanlış sorular, geçme notu, süre sınırı (süre dolunca otomatik gönderim), deneme hakkı, soru/şık karıştırma, "önce eğitimi tamamla" kuralı. Doğru cevaplar personele gönderilmez; puanlama sunucuda yapılır. Cevaplar ara kaydedilir, bağlantı koparsa kaybolmaz. Sınav sorusu değişse de geçmiş denemeler o anki sorularla saklanır.
 - **Raporlar:** personel listesi (atanan/tamamlanan/geciken, ortalama puan, toplam süre), personel eğitim kartı (yazdır/PDF), eğitim bazında katılım, tüm verinin CSV dışa aktarımı. Tüm işlemler audit kaydına yazılır.

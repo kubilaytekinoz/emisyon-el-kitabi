@@ -5,6 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import mammoth from 'mammoth';
 import { db, uuid, now, audit, parseJson, uploadDir } from './db.mjs';
 
 const BASE='/rehber/api';
@@ -19,12 +24,70 @@ const FILE_TYPES={
   jpg:{mime:'image/jpeg',kind:'image'},
   jpeg:{mime:'image/jpeg',kind:'image'},
   webp:{mime:'image/webp',kind:'image'},
-  pptx:{mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',kind:'download'},
-  ppt:{mime:'application/vnd.ms-powerpoint',kind:'download'},
-  docx:{mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',kind:'download'},
-  xlsx:{mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',kind:'download'}
+  // Office belgeleri yüklenince sayfada gösterilmek üzere önizlemeye çevrilir; orijinali indirilebilir kalır.
+  docx:{mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',kind:'office'},
+  doc:{mime:'application/msword',kind:'office'},
+  odt:{mime:'application/vnd.oasis.opendocument.text',kind:'office'},
+  rtf:{mime:'application/rtf',kind:'office'},
+  pptx:{mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',kind:'office'},
+  ppt:{mime:'application/vnd.ms-powerpoint',kind:'office'},
+  odp:{mime:'application/vnd.oasis.opendocument.presentation',kind:'office'},
+  xlsx:{mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',kind:'office'},
+  xls:{mime:'application/vnd.ms-excel',kind:'office'},
+  ods:{mime:'application/vnd.oasis.opendocument.spreadsheet',kind:'office'}
 };
 export const allowedExtensions=Object.keys(FILE_TYPES);
+
+// ---------- Office önizleme ----------
+// 1) LibreOffice kuruluysa belge birebir görünümle PDF'e çevrilir (Word, PowerPoint, Excel).
+// 2) LibreOffice yoksa Word (.docx) dosyaları metin, tablo ve resimleriyle HTML'e çevrilir.
+// SOFFICE_PATH=none ile LibreOffice kullanımı kapatılabilir.
+const execFileP=promisify(execFile);
+function findSoffice(){
+  const configured=process.env.SOFFICE_PATH;
+  if(configured)return configured==='none'?null:configured;
+  return ['/usr/bin/soffice','/usr/local/bin/soffice','/usr/lib/libreoffice/program/soffice','/opt/libreoffice/program/soffice',
+    '/snap/bin/libreoffice','/Applications/LibreOffice.app/Contents/MacOS/soffice'].find(p=>fs.existsSync(p))||null;
+}
+const soffice=findSoffice();
+const previewPath=(id,type)=>path.join(uploadDir,id+'.'+type);
+let queue=Promise.resolve();
+// Dönüştürmeler sırayla yapılır; aynı anda çok sayıda LibreOffice süreci sunucuyu yormasın.
+export function makePreview(id,name){
+  const run=queue.then(()=>convert(id,name));
+  queue=run.catch(()=>{});
+  return run;
+}
+async function convert(id,name){
+  const ext=path.extname(name).slice(1).toLowerCase();
+  for(const type of ['pdf','html'])fs.rmSync(previewPath(id,type),{force:true});
+  const source=path.join(uploadDir,id);
+  if(soffice){
+    const work=fs.mkdtempSync(path.join(os.tmpdir(),'labcore-office-'));
+    try{
+      const input=path.join(work,'belge.'+ext);
+      fs.copyFileSync(source,input);
+      await execFileP(soffice,['--headless','--norestore','--nolockcheck','--nodefault',
+        '-env:UserInstallation='+pathToFileURL(path.join(work,'profile')).href,
+        '--convert-to','pdf','--outdir',work,input],{timeout:Number(process.env.OFFICE_TIMEOUT_SEC||180)*1000,env:{...process.env,HOME:work}});
+      const output=path.join(work,'belge.pdf');
+      if(fs.existsSync(output)&&fs.statSync(output).size>0){
+        fs.copyFileSync(output,previewPath(id,'pdf'));
+        fs.chmodSync(previewPath(id,'pdf'),0o600);
+        return 'pdf';
+      }
+    }catch(error){console.error('Office önizleme (LibreOffice) başarısız:',name,error.message);}
+    finally{fs.rmSync(work,{recursive:true,force:true});}
+  }
+  if(ext==='docx'){
+    try{
+      const result=await mammoth.convertToHtml({path:source});
+      fs.writeFileSync(previewPath(id,'html'),result.value,{mode:0o600});
+      return 'html';
+    }catch(error){console.error('Word önizleme başarısız:',name,error.message);}
+  }
+  return null;
+}
 
 export const canManage=user=>user?.role==='admin'||user?.role==='quality';
 const today=()=>new Date().toISOString().slice(0,10);
@@ -61,7 +124,7 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     requireCompletion:!!exam.require_completion,questionCount:exam.questions.length,active:!!exam.active};
   const fullExam=exam=>exam&&{...publicExam(exam),shuffle:!!exam.shuffle,showAnswers:!!exam.show_answers,
     version:exam.version,questions:exam.questions};
-  const fileOut=f=>({id:f.id,name:f.original_name,mime:f.mime,kind:f.kind,size:f.size,
+  const fileOut=f=>({id:f.id,name:f.original_name,mime:f.mime,kind:f.kind,size:f.size,preview:f.preview||null,
     url:'/files/'+f.id});
   const progressOut=p=>p?{viewCount:p.view_count,secondsSpent:p.seconds_spent,videoPosition:p.video_position,
     firstViewedAt:p.first_viewed_at,lastViewedAt:p.last_viewed_at,completedAt:p.completed_at}:null;
@@ -127,7 +190,7 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
     const filtered=q?visible.filter(t=>(t.title+' '+t.description+' '+t.category+' '+t.body)
       .toLocaleLowerCase('tr-TR').includes(q)):visible;
     res.json({trainings:filtered.map(t=>({id:t.id,title:t.title,description:t.description,category:t.category,
-      audience:t.audience,status:t.status,updatedAt:t.updated_at,fileCount:t.file_count,
+      audience:t.audience,publishStatus:t.status,updatedAt:t.updated_at,fileCount:t.file_count,
       kinds:(t.kinds||'').split(',').filter(Boolean),hasText:!!t.body.trim(),
       hasExam:!!t.exam_id,assigned:isAssigned(t.id,req.user.id),dueDate:t.due_date||null,
       bestScore:t.best_score??null,examPassed:!!t.exam_passed,completedAt:t.completed_at||null,
@@ -250,7 +313,12 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
       db.prepare('UPDATE trainings SET updated_at=? WHERE id=?').run(now(),t.id);
       audit(req.user.id,'training.file.add',t.id,{file:name,size});
     })();
-    res.status(201).json({file:fileOut({id,original_name:name,mime:type.mime,kind:type.kind,size})});
+    let preview=null;
+    if(type.kind==='office'){
+      preview=await makePreview(id,name);
+      db.prepare('UPDATE training_files SET preview=? WHERE id=?').run(preview,id);
+    }
+    res.status(201).json({file:fileOut({id,original_name:name,mime:type.mime,kind:type.kind,size,preview})});
   }));
   app.delete(BASE+'/trainings/:id/files/:fileId',auth,manage,wrap((req,res)=>{
     const f=db.prepare('SELECT * FROM training_files WHERE id=? AND training_id=?').get(req.params.fileId,req.params.id);
@@ -259,8 +327,17 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
       db.prepare('DELETE FROM training_files WHERE id=?').run(f.id);
       audit(req.user.id,'training.file.delete',f.training_id,{file:f.original_name});
     })();
-    fs.rmSync(path.join(uploadDir,f.id),{force:true});
+    for(const p of [path.join(uploadDir,f.id),previewPath(f.id,'pdf'),previewPath(f.id,'html')])fs.rmSync(p,{force:true});
     res.json({ok:true});
+  }));
+  // Önizlemesi oluşmamış (ör. LibreOffice sonradan kuruldu) belgeyi yeniden dönüştürür.
+  app.post(BASE+'/trainings/:id/files/:fileId/preview',auth,manage,wrap(async(req,res)=>{
+    const f=db.prepare('SELECT * FROM training_files WHERE id=? AND training_id=?').get(req.params.fileId,req.params.id);
+    if(!f||f.kind!=='office')return fail(res,404,'Belge bulunamadı.');
+    const preview=await makePreview(f.id,f.original_name);
+    db.prepare('UPDATE training_files SET preview=? WHERE id=?').run(preview,f.id);
+    if(!preview)return fail(res,422,'Belge önizlemeye çevrilemedi. Sunucuya LibreOffice kurulumu gerekebilir; dosya yine de indirilebilir.');
+    res.json({file:fileOut({...f,preview})});
   }));
   app.patch(BASE+'/trainings/:id/files/order',auth,manage,wrap((req,res)=>{
     const ids=req.body?.ids;
@@ -272,11 +349,24 @@ export function registerTraining(app,{auth,fail,clean,wrap}){
   app.get(BASE+'/files/:id',auth,wrap((req,res)=>{
     const f=db.prepare('SELECT * FROM training_files WHERE id=?').get(req.params.id);
     if(!f||!canView(req.user,loadTraining(f.training_id)))return fail(res,404,'Dosya bulunamadı.');
-    const inline=f.kind!=='download';
+    const inline=f.kind!=='download'&&f.kind!=='office';
     res.setHeader('Content-Disposition',(inline?'inline':'attachment')+"; filename*=UTF-8''"+encodeURIComponent(f.original_name));
     res.setHeader('Cache-Control','private, max-age=3600');
     res.sendFile(path.join(uploadDir,f.id),{headers:{'Content-Type':f.mime},acceptRanges:true,dotfiles:'deny'},
       error=>{if(error&&!res.headersSent)fail(res,404,'Dosya bulunamadı.');});
+  }));
+
+  app.get(BASE+'/files/:id/preview',auth,wrap((req,res)=>{
+    const f=db.prepare('SELECT * FROM training_files WHERE id=?').get(req.params.id);
+    if(!f||!f.preview||!canView(req.user,loadTraining(f.training_id)))return fail(res,404,'Önizleme bulunamadı.');
+    res.setHeader('Cache-Control','private, max-age=3600');
+    if(f.preview==='pdf'){
+      res.setHeader('Content-Disposition',"inline; filename*=UTF-8''"+encodeURIComponent(f.original_name.replace(/\.[^.]+$/,'')+'.pdf'));
+      return res.sendFile(previewPath(f.id,'pdf'),{headers:{'Content-Type':'application/pdf'}},
+        error=>{if(error&&!res.headersSent)fail(res,404,'Önizleme bulunamadı.');});
+    }
+    // HTML doğrudan sayfa olarak sunulmaz; istemci yalnızca izinli etiketleri çizer.
+    res.type('text/plain; charset=utf-8').send(fs.readFileSync(previewPath(f.id,'html'),'utf8'));
   }));
 
   // ---------- İlerleme takibi ----------

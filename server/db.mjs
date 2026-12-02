@@ -73,6 +73,11 @@ function initializeTrainingTables(){
     "CREATE TABLE IF NOT EXISTS exam_attempts (id TEXT PRIMARY KEY,exam_id TEXT NOT NULL REFERENCES exams(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,exam_version INTEGER NOT NULL,questions TEXT NOT NULL,answers TEXT NOT NULL DEFAULT '{}',started_at TEXT NOT NULL,deadline_at INTEGER,submitted_at TEXT,score INTEGER,correct_count INTEGER,total INTEGER,passed INTEGER)",
     "CREATE INDEX IF NOT EXISTS attempts_user_idx ON exam_attempts(user_id,exam_id)"
   ].join(';')+';');
+  if(!db.prepare('PRAGMA table_info(training_files)').all().some(c=>c.name==='preview')){
+    db.exec('ALTER TABLE training_files ADD COLUMN preview TEXT');
+    // Önceki sürümde Office dosyaları yalnızca indirilebilir olarak kaydediliyordu.
+    db.exec("UPDATE training_files SET kind='office' WHERE kind='download' AND lower(original_name) GLOB '*.[dpx][ol][cst]*'");
+  }
 }
 export function initializeDatabase(){
   db.exec([
