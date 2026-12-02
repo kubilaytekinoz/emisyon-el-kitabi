@@ -4,17 +4,21 @@ import {
   ChevronRight,ClipboardCheck,Clock3,FileText,FlaskConical,Gauge,
   LayoutDashboard,LockKeyhole,LogOut,Menu,Plus,Save,Search,Settings2,
   ShieldCheck,SlidersHorizontal,Sparkles,TriangleAlert,UserPlus,Users,
-  Wind,X
+  Wind,X,GraduationCap,BarChart3
 } from 'lucide-react';
 import { api } from './api.js';
+import { niceDate, roleLabel, Pill, SectionHeading, Empty } from './ui.jsx';
+import { TrainingsPage, ReportsPage } from './Training.jsx';
 
 const pages=[
   {id:'dashboard',label:'Genel Bakış',icon:LayoutDashboard},
   {id:'methods',label:'Metot Kütüphanesi',icon:BookOpen},
   {id:'sessions',label:'Saha Kayıtları',icon:ClipboardCheck},
+  {id:'trainings',label:'Eğitimler',icon:GraduationCap},
+  {id:'reports',label:'Eğitim Raporları',icon:BarChart3,manage:true},
   {id:'users',label:'Kullanıcı Yönetimi',icon:Users,admin:true}
 ];
-const niceDate=value=>value?new Date(value).toLocaleDateString('tr-TR',{day:'2-digit',month:'short',year:'numeric'}):'—';
+const isManager=user=>user?.role==='admin'||user?.role==='quality';
 const shortName=user=>user?.fullName?.split(' ')[0]||user?.username||'';
 const countSteps=method=>(method?.phases||[]).reduce((n,p)=>n+(p.items?.length||0),0);
 const progress=s=>{const keys=(s.method_snapshot?.phases||[]).flatMap(p=>p.items.map((_,i)=>p.id+':'+i));return keys.length?Math.round(keys.filter(k=>s.checks?.[k]).length/keys.length*100):0;};
@@ -24,12 +28,6 @@ function Brand({small=false}){
     <span className="brand-text">LAB<span>CORE</span><small>FIELD OPERATIONS</small></span>
   </div>;
 }
-function Pill({children,tone='neutral'}){return <span className={'pill pill-'+tone}>{children}</span>;}
-function SectionHeading({kicker,title,description,action}){
-  return <div className="section-heading"><div><span className="eyebrow">{kicker}</span>
-    <h1>{title}</h1>{description&&<p>{description}</p>}</div>{action&&<div>{action}</div>}</div>;
-}
-function Empty({icon:Icon=FileText,title,detail}){return <div className="empty"><Icon size={34}/><strong>{title}</strong><p>{detail}</p></div>;}
 function Login({onLogin}){
   const [username,setUsername]=useState('');
   const [password,setPassword]=useState('');
@@ -95,6 +93,7 @@ function Dashboard({user,stats,methods,sessions,onGo,onSelectMethod,onSelectSess
         <button className="btn btn-light" onClick={()=>onGo('methods')}>Metotlara göz at <ArrowRight size={17}/></button>
       </div><div className="banner-visual"><div className="circle circle-one"/><div className="circle circle-two"/><FlaskConical size={91} strokeWidth={1}/></div>
     </div>
+    {stats.trainingsOpen>0&&<button className="training-alert" onClick={()=>onGo('trainings')}><GraduationCap size={22}/><span><strong>Tamamlanmamış {stats.trainingsOpen} eğitimin var</strong><small>Eğitimlerim sayfasından izleyip sınavlara girebilirsin.</small></span><ArrowRight size={18}/></button>}
     <div className="stats-grid">
       <div className="stat-card"><div className="stat-icon blue"><BookOpen size={21}/></div><span>Metot kütüphanesi</span><strong>{stats.methods??'—'}</strong><small>Adım adım saha rehberi</small></div>
       <div className="stat-card"><div className="stat-icon lilac"><ClipboardCheck size={21}/></div><span>Saha kayıtlarım</span><strong>{stats.sessions??'—'}</strong><small>Merkezi kayıt sistemi</small></div>
@@ -234,13 +233,15 @@ function NewSession({methods,methodId,onClose,onSaved,notify}){
   </div></div>;
 }
 function UsersPage({users,currentUser,onAdd,onUpdate,notify}){
-  const [form,setForm]=useState({username:'',fullName:'',password:'',role:'personnel'});
+  const blank={username:'',fullName:'',password:'',role:'personnel',employeeNo:'',department:''};
+  const [form,setForm]=useState(blank);
+  const [editUser,setEditUser]=useState(null);
   const [busy,setBusy]=useState(false);
   const [resetId,setResetId]=useState(null);
   const [resetPassword,setResetPassword]=useState('');
   const submit=async e=>{
     e.preventDefault();setBusy(true);
-    try{await api('/users',{method:'POST',body:form});notify('Kullanıcı oluşturuldu.');setForm({username:'',fullName:'',password:'',role:'personnel'});await onAdd();}
+    try{await api('/users',{method:'POST',body:form});notify('Kullanıcı oluşturuldu.');setForm(blank);await onAdd();}
     catch(err){notify(err.message,true);}finally{setBusy(false);}
   };
   const toggle=async u=>{
@@ -258,16 +259,18 @@ function UsersPage({users,currentUser,onAdd,onUpdate,notify}){
     <div className="user-grid"><section className="panel padded"><div className="panel-header"><div><span className="eyebrow">ERİŞİM YÖNETİMİ</span><h2>Ekip üyeleri</h2></div><Pill tone="blue">{users.length} hesap</Pill></div>
       <div className="user-list">{users.map(u=><div className="user-row" key={u.id}>
         <div className="avatar">{u.fullName?.slice(0,1).toUpperCase()}</div>
-        <div className="user-info"><strong>{u.fullName}{u.id===currentUser.id&&' (Sen)'}</strong><small>@{u.username} · {u.role==='admin'?'Yönetici':'Personel'}</small></div>
+        <div className="user-info"><strong>{u.fullName}{u.id===currentUser.id&&' (Sen)'}</strong><small>@{u.username} · {roleLabel(u.role)}{u.employeeNo&&' · '+u.employeeNo}{u.department&&' · '+u.department}</small></div>
         <Pill tone={u.active?'green':'neutral'}>{u.active?'Aktif':'Kapalı'}</Pill>
-        <div className="user-row-actions"><button className="mini-button" onClick={()=>{setResetId(u.id);setResetPassword('');}}>Şifre</button>
+        <div className="user-row-actions"><button className="mini-button" onClick={()=>setEditUser({...u})}>Düzenle</button><button className="mini-button" onClick={()=>{setResetId(u.id);setResetPassword('');}}>Şifre</button>
           <button disabled={u.id===currentUser.id} className="mini-button" onClick={()=>toggle(u)}>{u.active?'Kapat':'Aç'}</button></div>
       </div>)}</div>
     </section><section className="panel padded"><span className="eyebrow">YENİ PERSONEL</span><h2>Hesap oluştur</h2><p className="muted">Açık kayıt olma özelliği yoktur. Şifreyi personele güvenli kanaldan iletin.</p>
       <form className="stack" onSubmit={submit}><label className="field-label">Ad soyad<input value={form.fullName} onChange={e=>setForm({...form,fullName:e.target.value})} required placeholder="Ad Soyad"/></label>
+        <div className="form-grid"><label className="field-label">Sicil no<input value={form.employeeNo} onChange={e=>setForm({...form,employeeNo:e.target.value})} placeholder="Örn. 1024"/></label>
+          <label className="field-label">Departman<input value={form.department} onChange={e=>setForm({...form,department:e.target.value})} placeholder="Örn. Saha"/></label></div>
         <label className="field-label">Kullanıcı adı<input value={form.username} onChange={e=>setForm({...form,username:e.target.value})} required placeholder="ad.soyad"/></label>
         <label className="field-label">Başlangıç şifresi <small>En az 10 karakter</small><input type="password" minLength={10} autoComplete="new-password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})} required/></label>
-        <label className="field-label">Rol<select value={form.role} onChange={e=>setForm({...form,role:e.target.value})}><option value="personnel">Numune alma personeli</option><option value="admin">Yönetici</option></select></label>
+        <label className="field-label">Rol<select value={form.role} onChange={e=>setForm({...form,role:e.target.value})}><option value="personnel">Personel (çalışan)</option><option value="quality">Kalite sorumlusu (eğitim, sınav, rapor)</option><option value="admin">Yönetici</option></select></label>
         <button className="btn btn-primary btn-wide" disabled={busy}><UserPlus size={16}/> Hesap oluştur</button>
       </form></section></div>
     {resetId&&<div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setResetId(null);}}><div className="modal">
@@ -275,6 +278,17 @@ function UsersPage({users,currentUser,onAdd,onUpdate,notify}){
       <h2>Şifre belirle</h2><p className="muted">Yeni şifre kaydedildiğinde ilgili kullanıcının mevcut oturumları kapatılır.</p>
       <label className="field-label">Yeni şifre<input type="password" minLength={10} value={resetPassword} onChange={e=>setResetPassword(e.target.value)} autoComplete="new-password"/></label>
       <div className="form-actions"><button className="btn btn-outline" onClick={()=>setResetId(null)}>Vazgeç</button><button disabled={resetPassword.length<10} className="btn btn-primary" onClick={reset}>Şifreyi güncelle</button></div></div></div>}
+    {editUser&&<div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setEditUser(null);}}><div className="modal">
+      <div className="modal-head"><span className="modal-symbol"><Users size={23}/></span><button className="icon-button" onClick={()=>setEditUser(null)}><X size={20}/></button></div>
+      <h2>Personel bilgileri</h2><p className="muted">@{editUser.username}</p>
+      <label className="field-label">Ad soyad<input value={editUser.fullName} onChange={e=>setEditUser({...editUser,fullName:e.target.value})}/></label>
+      <label className="field-label">Sicil no<input value={editUser.employeeNo} onChange={e=>setEditUser({...editUser,employeeNo:e.target.value})}/></label>
+      <label className="field-label">Departman<input value={editUser.department} onChange={e=>setEditUser({...editUser,department:e.target.value})}/></label>
+      <label className="field-label">Rol<select disabled={editUser.id===currentUser.id} value={editUser.role} onChange={e=>setEditUser({...editUser,role:e.target.value})}><option value="personnel">Personel</option><option value="quality">Kalite sorumlusu</option><option value="admin">Yönetici</option></select></label>
+      <div className="form-actions"><button className="btn btn-outline" onClick={()=>setEditUser(null)}>Vazgeç</button><button className="btn btn-primary" onClick={async()=>{
+        try{await api('/users/'+editUser.id,{method:'PATCH',body:{fullName:editUser.fullName,employeeNo:editUser.employeeNo,department:editUser.department,
+          ...(editUser.id===currentUser.id?{}:{role:editUser.role})}});notify('Personel güncellendi.');setEditUser(null);onUpdate();}
+        catch(err){notify(err.message,true);}}}>Kaydet</button></div></div></div>}
   </>;
 }
 export default function App(){
@@ -316,15 +330,15 @@ export default function App(){
       <div className="sidebar-top"><Brand/><button className="mobile-close icon-button" onClick={()=>setMobileMenu(false)}><X size={18}/></button></div>
       <div className="workspace-tag"><span className="workspace-icon"><Activity size={18}/></span><span><strong>Saha Yönetimi</strong><small>Çalışma alanı</small></span><ChevronDown size={15}/></div>
       <div className="nav-label">ÇALIŞMA ALANI</div><nav className="nav">
-        {pages.filter(x=>!x.admin||user.role==='admin').map(item=>{const Icon=item.icon;return <button key={item.id} className={'nav-item '+(page===item.id?'active':'')} onClick={()=>nav(item.id)}>
-          <Icon size={19}/><span>{item.label}</span>{page===item.id&&<span className="active-indicator"/>}</button>;})}
+        {pages.filter(x=>(!x.admin||user.role==='admin')&&(!x.manage||isManager(user))).map(item=>{const Icon=item.icon;return <button key={item.id} className={'nav-item '+(page===item.id?'active':'')} onClick={()=>nav(item.id)}>
+          <Icon size={19}/><span>{item.id==='trainings'&&!isManager(user)?'Eğitimlerim':item.label}</span>{page===item.id&&<span className="active-indicator"/>}</button>;})}
       </nav>
       <div className="sidebar-bottom"><div className="sidebar-help"><ShieldCheck size={19}/><strong>Güvenli saha kayıtları</strong><p>Her kontrol, ilgili personel ve yöntem sürümüyle saklanır.</p></div>
-        <div className="profile"><div className="avatar dark">{user.fullName?.slice(0,1).toUpperCase()}</div><div><strong>{user.fullName}</strong><small>{user.role==='admin'?'Yönetici':'Saha Personeli'}</small></div><button title="Çıkış yap" className="icon-button" onClick={logout}><LogOut size={19}/></button></div></div>
+        <div className="profile"><div className="avatar dark">{user.fullName?.slice(0,1).toUpperCase()}</div><div><strong>{user.fullName}</strong><small>{roleLabel(user.role)}</small></div><button title="Çıkış yap" className="icon-button" onClick={logout}><LogOut size={19}/></button></div></div>
     </aside>
     {mobileMenu&&<button className="mobile-shade" onClick={()=>setMobileMenu(false)} aria-label="Menüyü kapat"/>}
     <div className="main-column"><header className="topbar">
-      <div className="topbar-left"><button className="icon-button menu-toggle" onClick={()=>setMobileMenu(true)}><Menu size={22}/></button><span className="breadcrumb">LABCORE</span><ChevronRight size={15}/><strong>{pages.find(p=>p.id===page)?.label}</strong></div>
+      <div className="topbar-left"><button className="icon-button menu-toggle" onClick={()=>setMobileMenu(true)}><Menu size={22}/></button><span className="breadcrumb">LABCORE</span><ChevronRight size={15}/><strong>{page==='trainings'&&!isManager(user)?'Eğitimlerim':pages.find(p=>p.id===page)?.label}</strong></div>
       <div className="topbar-right"><span className="topbar-pill"><span className="online-dot"/> Sistem aktif</span><span className="top-avatar">{user.fullName?.slice(0,1).toUpperCase()}</span></div>
     </header>
     <main className="main-content">
@@ -348,6 +362,8 @@ export default function App(){
             <div className="session-card-footer"><span>{progress(s)}% · {s.owner_name}</span><span>{niceDate(s.updated_at)} <ArrowRight size={15}/></span></div>
           </button>)}</div>:<Empty icon={ClipboardCheck} title="Henüz saha kaydı yok" detail="Yeni kayıt oluşturarak kontrol listelerini kullanmaya başlayın."/>}
         </>)}
+      {page==='trainings'&&<TrainingsPage user={user} notify={notify}/>}
+      {page==='reports'&&isManager(user)&&<ReportsPage notify={notify}/>}
       {page==='users'&&user.role==='admin'&&<UsersPage users={users} currentUser={user} onAdd={reload} onUpdate={reload} notify={notify}/>}
       <footer className="footer">© {new Date().getFullYear()} LABCORE <span>·</span> Emisyon & İmisyon Dijital El Kitabı <span className="footer-right">Taslak yöntem içerikleri · v0.1.0</span></footer>
     </main></div>

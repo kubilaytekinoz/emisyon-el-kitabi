@@ -1,0 +1,170 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+
+async function startServer(directory){
+  const port=45000+Math.floor(Math.random()*10000);
+  const base='http://127.0.0.1:'+port;
+  const server=spawn(process.execPath,['server/index.mjs'],{
+    cwd:process.cwd(),
+    env:{...process.env,NODE_ENV:'development',PORT:String(port),
+      DATABASE_PATH:join(directory,'labcore.sqlite'),UPLOAD_DIR:join(directory,'uploads'),MAX_UPLOAD_MB:'1',
+      ADMIN_USERNAME:'admin',ADMIN_PASSWORD:'test-strong-admin-password',APP_ORIGIN:'http://localhost:5173'},
+    stdio:['ignore','pipe','pipe']
+  });
+  let logs='';
+  server.stdout.on('data',d=>{logs+=d;});
+  server.stderr.on('data',d=>{logs+=d;});
+  for(let i=0;i<100;i++){
+    if(server.exitCode!==null)break;
+    try{if((await fetch(base+'/rehber/api/health')).ok)return {server,base,logs:()=>logs};}catch{}
+    await new Promise(r=>setTimeout(r,100));
+  }
+  server.kill();
+  throw new Error('API did not start: '+logs);
+}
+
+test('Eğitim ve sınav: eski şema taşıma, atama, dosya, ilerleme, sınav, rapor',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'labcore-training-'));
+  // Eski sürüm şemasıyla (quality rolü yok) bir veritabanı hazırla; taşımanın veriyi koruduğunu doğrula.
+  const old=new Database(join(directory,'labcore.sqlite'));
+  old.exec(`CREATE TABLE users (id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,full_name TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('admin','personnel')),active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),created_at TEXT NOT NULL);
+    CREATE TABLE auth_sessions (token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at INTEGER NOT NULL);
+    INSERT INTO users VALUES('u-admin','admin','Eski Yönetici','$2a$12$wTZZz8Irp5WraU4yRhWWOuNyB/DX4pqrdgOJR2MXVIpq/B.fxnRl6','admin',1,'2025-01-01T00:00:00Z');`);
+  old.close();
+  const {server,base,logs}=await startServer(directory);
+  const request=async(method,url,body,cookie,headers={})=>{
+    const raw=body instanceof Uint8Array;
+    const response=await fetch(base+'/rehber/api'+url,{method,
+      headers:{...(body&&!raw?{'content-type':'application/json'}:{}),...(cookie?{cookie}:{}),...headers},
+      ...(body?{body:raw?body:JSON.stringify(body)}:{})});
+    const type=response.headers.get('content-type')||'';
+    const data=type.includes('json')?await response.json():await response.text();
+    return {status:response.status,data,cookie:response.headers.get('set-cookie'),headers:response.headers};
+  };
+  const login=async(username,password)=>{
+    const r=await request('POST','/login',{username,password});
+    assert.equal(r.status,200,JSON.stringify(r.data));
+    return r.cookie.split(';')[0];
+  };
+  try{
+    const db=new Database(join(directory,'labcore.sqlite'),{readonly:true});
+    assert.equal(db.prepare('SELECT full_name FROM users WHERE id=?').get('u-admin').full_name,'Eski Yönetici');
+    assert.match(db.prepare("SELECT sql FROM sqlite_master WHERE name='users'").get().sql,/quality/);
+    db.close();
+    // Eski admin şifresini bilmiyoruz; testte doğrudan yeni şifre atamak için veritabanını güncelle.
+    const w=new Database(join(directory,'labcore.sqlite'));
+    w.prepare('UPDATE users SET password_hash=? WHERE id=?').run((await import('bcryptjs')).default.hashSync('test-strong-admin-password',4),'u-admin');
+    w.close();
+    const admin=await login('admin','test-strong-admin-password');
+
+    const mk=(username,role,extra={})=>request('POST','/users',{username,fullName:username.toUpperCase(),
+      password:'test-password-123',role,...extra},admin);
+    assert.equal((await mk('kalite','quality')).status,201);
+    const p1=(await mk('personel1','personnel',{employeeNo:'S-001',department:'Saha'})).data.user;
+    assert.equal(p1.employeeNo,'S-001');
+    const p2=(await mk('personel2','personnel')).data.user;
+    const quality=await login('kalite','test-password-123');
+    const staff=await login('personel1','test-password-123');
+    const other=await login('personel2','test-password-123');
+
+    // Kalite eğitim oluşturur; personel yönetemez.
+    assert.equal((await request('POST','/trainings',{title:'X'},staff)).status,403);
+    const created=await request('POST','/trainings',{title:'İSG Temel Eğitimi',category:'İSG',
+      description:'Yıllık zorunlu eğitim',body:'Kişisel koruyucu donanım kuralları...',status:'published',audience:'assigned'},quality);
+    assert.equal(created.status,201,JSON.stringify(created.data));
+    const tid=created.data.id;
+
+    // Dosya yükleme: tür ve boyut kontrolü
+    const pdf=new TextEncoder().encode('%PDF-1.4 test');
+    assert.equal((await request('POST','/trainings/'+tid+'/files?name=virus.exe',pdf,quality,{'content-type':'application/octet-stream'})).status,400);
+    assert.equal((await request('POST','/trainings/'+tid+'/files?name=big.pdf',new Uint8Array(2*1024*1024),quality,{'content-type':'application/octet-stream'})).status,413);
+    const up=await request('POST','/trainings/'+tid+'/files?name=sunum.pdf',pdf,quality,{'content-type':'application/octet-stream'});
+    assert.equal(up.status,201,JSON.stringify(up.data));
+    const fileId=up.data.file.id;
+
+    // Atanmamış personel göremez
+    assert.equal((await request('GET','/trainings/'+tid,null,staff)).status,404);
+    assert.equal((await request('GET','/files/'+fileId,null,staff)).status,404);
+    assert.equal((await request('GET','/users',null,quality)).status,200);
+    const assign=await request('PUT','/trainings/'+tid+'/assignments',{assignments:[{userId:p1.id,dueDate:'2020-01-01'}]},quality);
+    assert.equal(assign.status,200,JSON.stringify(assign.data));
+    let list=(await request('GET','/trainings',null,staff)).data.trainings;
+    assert.equal(list.length,1);
+    assert.equal(list[0].overdue,true);
+    assert.equal((await request('GET','/trainings',null,other)).data.trainings.length,0);
+    assert.equal((await request('GET','/trainings?q=koruyucu',null,quality)).data.trainings.length,1);
+    assert.equal((await request('GET','/trainings?q=yokboyle',null,quality)).data.trainings.length,0);
+    const file=await request('GET','/files/'+fileId,null,staff);
+    assert.equal(file.status,200);
+    assert.equal(file.headers.get('content-type'),'application/pdf');
+
+    // Sınav: doğru cevaplar personele gönderilmez
+    const examSave=await request('PUT','/trainings/'+tid+'/exam',{passScore:50,maxAttempts:2,requireCompletion:true,
+      questions:[{text:'Baret ne zaman takılır?',options:['Her zaman','Hiçbir zaman'],correct:0},
+        {text:'Yangın tüpü rengi?',options:['Mavi','Kırmızı','Yeşil'],correct:1}]},quality);
+    assert.equal(examSave.status,200,JSON.stringify(examSave.data));
+    let detail=(await request('GET','/trainings/'+tid,null,staff)).data.training;
+    assert.equal(detail.exam.questionCount,2);
+    assert.equal(detail.exam.questions,undefined);
+    assert.equal((await request('POST','/exams/'+detail.exam.id+'/attempts',{},staff)).status,409,'eğitim tamamlanmadan sınav açılmamalı');
+
+    await request('POST','/trainings/'+tid+'/progress',{open:true},staff);
+    await request('POST','/trainings/'+tid+'/progress',{seconds:45},staff);
+    await request('POST','/trainings/'+tid+'/progress',{seconds:9999,complete:true},staff);
+    detail=(await request('GET','/trainings/'+tid,null,staff)).data.training;
+    assert.equal(detail.progress.viewCount,1);
+    assert.equal(detail.progress.secondsSpent,165);
+    assert.ok(detail.progress.completedAt);
+
+    const start=await request('POST','/exams/'+detail.exam.id+'/attempts',{},staff);
+    assert.equal(start.status,201,JSON.stringify(start.data));
+    const attempt=start.data.attempt;
+    assert.ok(attempt.questions.every(q=>q.correct===undefined),'doğru cevap sızmamalı');
+    const again=await request('POST','/exams/'+detail.exam.id+'/attempts',{},staff);
+    assert.equal(again.data.attempt.id,attempt.id,'açık deneme tekrar kullanılmalı');
+    assert.equal((await request('POST','/attempts/'+attempt.id+'/submit',{answers:{}},other)).status,404);
+    // Hepsini yanlış cevapla -> kalır
+    const wrong={};
+    for(const q of attempt.questions)wrong[q.id]=q.options.findIndex(o=>o==='Hiçbir zaman'||o==='Mavi');
+    const sub=await request('POST','/attempts/'+attempt.id+'/submit',{answers:wrong},staff);
+    assert.equal(sub.status,200);
+    assert.equal(sub.data.attempt.score,0);
+    assert.equal(sub.data.attempt.passed,false);
+    // İkinci deneme -> geçer
+    const second=(await request('POST','/exams/'+detail.exam.id+'/attempts',{},staff)).data.attempt;
+    const right={};
+    for(const q of second.questions)right[q.id]=q.options.findIndex(o=>o==='Her zaman'||o==='Kırmızı');
+    const pass=await request('POST','/attempts/'+second.id+'/submit',{answers:right},staff);
+    assert.equal(pass.data.attempt.score,100);
+    assert.equal(pass.data.attempt.passed,true);
+    assert.equal((await request('POST','/exams/'+detail.exam.id+'/attempts',{},staff)).status,409);
+
+    // Kalite raporları
+    assert.equal((await request('GET','/reports/employees',null,staff)).status,403);
+    const rep=(await request('GET','/reports/employees',null,quality)).data.employees.find(e=>e.id===p1.id);
+    assert.equal(rep.assigned,1);
+    assert.equal(rep.completed,1);
+    assert.equal(rep.overdue,0);
+    assert.equal(rep.examsPassed,1);
+    const detailRep=(await request('GET','/reports/employees/'+p1.id,null,quality)).data;
+    assert.equal(detailRep.attempts.length,2);
+    assert.equal(detailRep.trainings[0].bestScore,100);
+    const full=(await request('GET','/attempts/'+attempt.id,null,quality)).data.attempt;
+    assert.ok(full.questions.every(q=>Number.isInteger(q.correct)),'kalite doğru cevapları görmeli');
+    const csv=await request('GET','/reports/export.csv',null,quality);
+    assert.equal(csv.status,200);
+    assert.match(csv.data,/İSG Temel Eğitimi/);
+    assert.match(csv.data,/Geçti/);
+    assert.equal((await request('GET','/reports/trainings/'+tid,null,quality)).data.rows.length,1);
+    void p2;
+  }finally{
+    if(server.exitCode===null){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r));}
+    if(process.env.DEBUG_TEST)console.log(logs());
+    rmSync(directory,{recursive:true,force:true});
+  }
+});

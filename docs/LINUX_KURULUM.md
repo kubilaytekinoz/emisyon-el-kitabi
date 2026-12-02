@@ -125,7 +125,15 @@ Node yolunu sunucuda doğrula. Yedek ayrıca bütünlük kontrolünden geçirili
     sudo -u labcore -H sh -c 'cd /opt/emisyon-el-kitabi && git pull --ff-only && npm install --no-audit --no-fund && npm run build'
     sudo systemctl restart labcore
 
-**Köprü ile paylaşılan kod, Python ortamı, veritabanı veya servis yoktur.** Veri tabanını NFS/SMB ağına taşımayın.
+### Eğitim & sınav modülüne geçiş
+
+1. Güncellemeden **önce** bölüm 7'deki yedeği alın.
+2. Servis yeniden başladığında `users` tablosu `quality` rolü ve sicil/departman alanlarıyla otomatik güncellenir; `journalctl -u labcore` içinde "Kullanıcı tablosu ... güncellendi" satırını görürsünüz.
+3. Eğitim dosyaları `/var/lib/labcore/uploads` altında saklanır (systemd `ReadWritePaths=/var/lib/labcore` bunu zaten kapsar). Farklı bir disk kullanacaksanız `/etc/labcore/labcore.env` içine `UPLOAD_DIR=` yazın ve o yolu servis dosyasındaki `ReadWritePaths` satırına ekleyin.
+4. Video yüklemek için `deploy/nginx-labcore.conf.example` içindeki **yükleme location bloğunu** mevcut /rehber kurallarının yanına ekleyin, `sudo nginx -t` ve `sudo systemctl reload nginx` çalıştırın. Eklenmezse Nginx 1 MB üstü dosyaları 413 hatasıyla reddeder.
+5. Yönetici olarak "Kullanıcı Yönetimi"nden kalite sorumlusuna **Kalite sorumlusu** rolünü verin.
+
+ Veri tabanını NFS/SMB ağına taşımayın.
 
 ## Test sınırları
 

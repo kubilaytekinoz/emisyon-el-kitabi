@@ -14,5 +14,6 @@ jobs:
       - run: node --check server/db.mjs
       - run: node --check server/seed.mjs
       - run: node --check server/index.mjs
+      - run: node --check server/training.mjs
       - run: npm run build
       - run: npm test

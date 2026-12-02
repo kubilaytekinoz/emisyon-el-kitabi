@@ -6,7 +6,8 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, uuid, now, validUsername, audit, initializeDatabase, methodFromDb, sessionFromDb } from './db.mjs';
+import { db, uuid, now, validUsername, audit, initializeDatabase, methodFromDb, sessionFromDb, ROLES } from './db.mjs';
+import { registerTraining, canManage } from './training.mjs';
 
 const app=express();
 const production=process.env.NODE_ENV==='production';
@@ -19,7 +20,7 @@ const wrap=fn=>(req,res,next)=>{
   try { return Promise.resolve(fn(req,res,next)).catch(next); } catch (error) { next(error); }
 };
 const safeUser=user=>({id:user.id,username:user.username,fullName:user.full_name,
-  role:user.role,active:!!user.active});
+  role:user.role,active:!!user.active,employeeNo:user.employee_no||'',department:user.department||''});
 
 app.set('trust proxy',1);
 app.disable('x-powered-by');
@@ -29,7 +30,7 @@ app.use(helmet({contentSecurityPolicy:production?{
     fontSrc:["'self'",'https://fonts.gstatic.com'],
     imgSrc:["'self'",'data:'],connectSrc:["'self'"]}
 }:false}));
-app.use(express.json({limit:'256kb'}));
+app.use(express.json({limit:'2mb'}));
 app.use(cookieParser());
 
 // Çerezli oturumlar için aynı-origin kontrolü; farklı siteye CORS açılmıyor.
@@ -41,7 +42,9 @@ app.use('/rehber/api',(req,res,next)=>{
     const allowed=[own,process.env.APP_ORIGIN];
     if(!production)allowed.push('http://localhost:5173');
     if(origin&&!allowed.includes(origin))return fail(res,403,'İstek kaynağına izin verilmedi.');
-    if(!req.is('application/json'))return fail(res,415,'JSON gövdesi gerekli.');
+    const upload=req.method==='POST'&&/^\/trainings\/[^/]+\/files$/.test(req.path);
+    if(upload?!req.is('application/octet-stream'):!req.is('application/json'))
+      return fail(res,415,upload?'Dosya gövdesi gerekli.':'JSON gövdesi gerekli.');
   }
   next();
 });
@@ -54,7 +57,7 @@ function auth(req,res,next){
     const token=req.cookies[cookieName];
     if(!token||!/^[a-f0-9]{64}$/.test(token))return fail(res,401,'Oturum gerekli.');
     const user=db.prepare(
-      'SELECT u.id,u.username,u.full_name,u.role,u.active FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?'
+      'SELECT u.id,u.username,u.full_name,u.role,u.active,u.employee_no,u.department FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?'
     ).get(hashToken(token),Date.now());
     if(!user?.active)return fail(res,401,'Oturum geçersiz.');
     req.user=user;next();
@@ -101,7 +104,11 @@ app.get('/rehber/api/overview',auth,wrap((req,res)=>{
   const sessions=req.user.role==='admin'
     ?db.prepare('SELECT COUNT(*) AS n FROM field_sessions').get().n
     :db.prepare('SELECT COUNT(*) AS n FROM field_sessions WHERE user_id=?').get(req.user.id).n;
-  res.json({methods,users,sessions});
+  const trainingsOpen=db.prepare(`SELECT COUNT(*) AS n FROM trainings t
+    LEFT JOIN training_progress p ON p.training_id=t.id AND p.user_id=@u
+    WHERE t.status='published' AND p.completed_at IS NULL AND (t.audience='all' OR EXISTS(
+      SELECT 1 FROM training_assignments a WHERE a.training_id=t.id AND a.user_id=@u))`).get({u:req.user.id}).n;
+  res.json({methods,users,sessions,trainingsOpen});
 }));
 app.get('/rehber/api/methods',auth,wrap((req,res)=>{
   const rows=db.prepare('SELECT * FROM methods ORDER BY id').all();
@@ -155,33 +162,38 @@ app.put('/rehber/api/methods/:id',auth,admin,wrap((req,res)=>{
   res.json({ok:true,version:nextVersion});
 }));
 
-app.get('/rehber/api/users',auth,admin,wrap((req,res)=>{
-  const users=db.prepare('SELECT id,username,full_name,role,active FROM users ORDER BY username').all();
+// Kalite birimi eğitim ataması için kullanıcı listesini okuyabilir; değiştiremez.
+app.get('/rehber/api/users',auth,(req,res,next)=>canManage(req.user)?next():fail(res,403,'Yetki yok.'),wrap((req,res)=>{
+  const users=db.prepare('SELECT id,username,full_name,role,active,employee_no,department FROM users ORDER BY full_name').all();
   res.json({users:users.map(safeUser)});
 }));
 app.post('/rehber/api/users',auth,admin,wrap(async(req,res)=>{
   const username=clean(req.body?.username,32).toLowerCase();
   const fullName=clean(req.body?.fullName,120);
   const password=req.body?.password;
-  const role=req.body?.role==='admin'?'admin':'personnel';
+  const role=ROLES.includes(req.body?.role)?req.body.role:'personnel';
+  const employeeNo=clean(req.body?.employeeNo,40);
+  const department=clean(req.body?.department,80);
   if(!validUsername(username)||!fullName||typeof password!=='string'||password.length<10||password.length>128)
     return fail(res,400,'Kullanıcı adı (3–32), ad soyad ve en az 10 karakterli şifre gerekli.');
   const passwordHash=await bcrypt.hash(password,12);
   const id=uuid();
   db.transaction(()=>{
-    db.prepare('INSERT INTO users(id,username,full_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,?)')
-      .run(id,username,fullName,passwordHash,role,1,now());
+    db.prepare('INSERT INTO users(id,username,full_name,password_hash,role,active,created_at,employee_no,department) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(id,username,fullName,passwordHash,role,1,now(),employeeNo,department);
     audit(req.user.id,'user.create',id,{username,role});
   })();
-  res.status(201).json({user:{id,username,fullName,role,active:true}});
+  res.status(201).json({user:{id,username,fullName,role,active:true,employeeNo,department}});
 }));
 app.patch('/rehber/api/users/:id',auth,admin,wrap(async(req,res)=>{
   const old=db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
   if(!old)return fail(res,404,'Kullanıcı bulunamadı.');
   const body=req.body||{};
-  if(body.active===undefined&&body.role===undefined&&body.password===undefined)
+  if(body.active===undefined&&body.role===undefined&&body.password===undefined&&
+    body.fullName===undefined&&body.employeeNo===undefined&&body.department===undefined)
     return fail(res,400,'Güncellenecek alan yok.');
-  if(body.role!==undefined&&!['admin','personnel'].includes(body.role))
+  if(body.fullName!==undefined&&!clean(body.fullName,120))return fail(res,400,'Ad soyad boş olamaz.');
+  if(body.role!==undefined&&!ROLES.includes(body.role))
     return fail(res,400,'Geçersiz yetki.');
   if(body.active!==undefined&&typeof body.active!=='boolean')
     return fail(res,400,'Hesap durumu geçersiz.');
@@ -198,8 +210,10 @@ app.patch('/rehber/api/users/:id',auth,admin,wrap(async(req,res)=>{
       const count=db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND active=1").get().n;
       if(count<=1)throw Object.assign(new Error('Son aktif yönetici kapatılamaz.'),{status:400});
     }
-    db.prepare('UPDATE users SET active=?,role=?,password_hash=? WHERE id=?')
-      .run(active,role,hash,old.id);
+    db.prepare('UPDATE users SET active=?,role=?,password_hash=?,full_name=?,employee_no=?,department=? WHERE id=?')
+      .run(active,role,hash,body.fullName===undefined?old.full_name:clean(body.fullName,120),
+        body.employeeNo===undefined?old.employee_no:clean(body.employeeNo,40),
+        body.department===undefined?old.department:clean(body.department,80),old.id);
     if(!active||body.role!==undefined||body.password!==undefined)
       db.prepare('DELETE FROM auth_sessions WHERE user_id=?').run(old.id);
     audit(req.user.id,'user.update',old.id,{active:!!active,role,
@@ -257,6 +271,7 @@ app.patch('/rehber/api/field-sessions/:id',auth,wrap((req,res)=>{
   res.json({ok:true});
 }));
 
+registerTraining(app,{auth,fail,clean,wrap});
 app.use('/rehber/api',(req,res)=>fail(res,404,'API yolu bulunamadı.'));
 if(production){
   const dist=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../dist');
@@ -268,7 +283,7 @@ app.use((error,req,res,next)=>{
   console.error(error);
   if(error.code==='SQLITE_CONSTRAINT_UNIQUE')return fail(res,409,'Bu kayıt zaten mevcut.');
   if(error.type==='entity.too.large')return fail(res,413,'İstek fazla büyük.');
-  if(error.status===400)return fail(res,400,error.message);
+  if([400,409,413].includes(error.status))return fail(res,error.status,error.message);
   fail(res,500,'Sunucu hatası.');
 });
 

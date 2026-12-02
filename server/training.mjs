@@ -1,0 +1,492 @@
+// Şirket içi eğitim ve sınav modülü.
+// Roller: admin ve quality eğitim/sınav yönetir ve rapor görür; personnel atanan eğitimleri izler ve sınava girer.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
+import { db, uuid, now, audit, parseJson, uploadDir } from './db.mjs';
+
+const BASE='/rehber/api';
+const MAX_UPLOAD_MB=Number(process.env.MAX_UPLOAD_MB||1024);
+const FILE_TYPES={
+  pdf:{mime:'application/pdf',kind:'pdf'},
+  mp4:{mime:'video/mp4',kind:'video'},
+  m4v:{mime:'video/mp4',kind:'video'},
+  webm:{mime:'video/webm',kind:'video'},
+  mp3:{mime:'audio/mpeg',kind:'audio'},
+  png:{mime:'image/png',kind:'image'},
+  jpg:{mime:'image/jpeg',kind:'image'},
+  jpeg:{mime:'image/jpeg',kind:'image'},
+  webp:{mime:'image/webp',kind:'image'},
+  pptx:{mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation',kind:'download'},
+  ppt:{mime:'application/vnd.ms-powerpoint',kind:'download'},
+  docx:{mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',kind:'download'},
+  xlsx:{mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',kind:'download'}
+};
+export const allowedExtensions=Object.keys(FILE_TYPES);
+
+export const canManage=user=>user?.role==='admin'||user?.role==='quality';
+const today=()=>new Date().toISOString().slice(0,10);
+const validDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(value));
+
+function trainingStatus(row){
+  const done=!!row.completed_at;
+  const examOk=!row.exam_id||!!row.exam_passed;
+  const overdue=!!row.due_date&&row.due_date<today()&&!(done&&examOk);
+  let status='not_started';
+  if(row.first_viewed_at)status='in_progress';
+  if(done)status=examOk?'completed':'exam_pending';
+  return {status,overdue};
+}
+
+export function registerTraining(app,{auth,fail,clean,wrap}){
+  const manage=(req,res,next)=>canManage(req.user)?next():fail(res,403,'Kalite veya yönetici yetkisi gerekiyor.');
+  const httpError=(status,message)=>Object.assign(new Error(message),{status});
+
+  function loadTraining(id){return db.prepare('SELECT * FROM trainings WHERE id=?').get(id);}
+  function canView(user,training){
+    if(!training)return false;
+    if(canManage(user))return true;
+    if(training.status!=='published')return false;
+    if(training.audience==='all')return true;
+    return !!db.prepare('SELECT 1 FROM training_assignments WHERE training_id=? AND user_id=?').get(training.id,user.id);
+  }
+  function examFor(trainingId){
+    const exam=db.prepare('SELECT * FROM exams WHERE training_id=?').get(trainingId);
+    return exam&&{...exam,questions:parseJson(exam.questions,[])};
+  }
+  const publicExam=exam=>exam&&{id:exam.id,title:exam.title,passScore:exam.pass_score,
+    timeLimitMin:exam.time_limit_min,maxAttempts:exam.max_attempts,
+    requireCompletion:!!exam.require_completion,questionCount:exam.questions.length,active:!!exam.active};
+  const fullExam=exam=>exam&&{...publicExam(exam),shuffle:!!exam.shuffle,showAnswers:!!exam.show_answers,
+    version:exam.version,questions:exam.questions};
+  const fileOut=f=>({id:f.id,name:f.original_name,mime:f.mime,kind:f.kind,size:f.size,
+    url:'/files/'+f.id});
+  const progressOut=p=>p?{viewCount:p.view_count,secondsSpent:p.seconds_spent,videoPosition:p.video_position,
+    firstViewedAt:p.first_viewed_at,lastViewedAt:p.last_viewed_at,completedAt:p.completed_at}:null;
+  const attemptSummary=a=>({id:a.id,startedAt:a.started_at,submittedAt:a.submitted_at,score:a.score,
+    correctCount:a.correct_count,total:a.total,passed:a.passed===null?null:!!a.passed,
+    deadlineAt:a.deadline_at,examVersion:a.exam_version});
+
+  // Süresi dolmuş, gönderilmemiş denemeleri mevcut cevaplarla kapatır.
+  function closeExpired(attempt){
+    if(attempt.submitted_at||!attempt.deadline_at||Date.now()<=attempt.deadline_at+60000)return attempt;
+    gradeAttempt(attempt,parseJson(attempt.answers,{}));
+    return db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(attempt.id);
+  }
+  function gradeAttempt(attempt,answers){
+    const exam=db.prepare('SELECT pass_score FROM exams WHERE id=?').get(attempt.exam_id);
+    const questions=parseJson(attempt.questions,[]);
+    const clean={};
+    let correct=0;
+    for(const q of questions){
+      const value=answers?.[q.id];
+      if(Number.isInteger(value)&&value>=0&&value<q.options.length){
+        clean[q.id]=value;
+        if(value===q.correct)correct++;
+      }
+    }
+    const total=questions.length;
+    const score=total?Math.round(correct/total*100):0;
+    const passed=score>=(exam?.pass_score??70)?1:0;
+    db.prepare('UPDATE exam_attempts SET answers=?,submitted_at=?,score=?,correct_count=?,total=?,passed=? WHERE id=? AND submitted_at IS NULL')
+      .run(JSON.stringify(clean),now(),score,correct,total,passed,attempt.id);
+    audit(attempt.user_id,'exam.submit',attempt.id,{examId:attempt.exam_id,score,passed:!!passed});
+    return {score,correct,total,passed:!!passed};
+  }
+  function attemptForUser(attempt,user,exam){
+    const questions=parseJson(attempt.questions,[]);
+    const answers=parseJson(attempt.answers,{});
+    const reveal=canManage(user)||(attempt.submitted_at&&exam?.show_answers);
+    return {...attemptSummary(attempt),
+      questions:questions.map(q=>({id:q.id,text:q.text,options:q.options,
+        ...(reveal?{correct:q.correct}:{}),
+        ...(attempt.submitted_at?{answer:answers[q.id]??null}:{})})),
+      ...(attempt.submitted_at?{}:{savedAnswers:answers})};
+  }
+
+  // ---------- Eğitim listesi ve detay ----------
+  app.get(BASE+'/trainings',auth,wrap((req,res)=>{
+    const q=clean(req.query.q,100).toLocaleLowerCase('tr-TR');
+    const rows=db.prepare(`SELECT t.*,a.due_date,p.first_viewed_at,p.completed_at,p.seconds_spent,
+        e.id AS exam_id,e.active AS exam_active,
+        (SELECT MAX(passed) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=@user AND x.submitted_at IS NOT NULL) AS exam_passed,
+        (SELECT MAX(score) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=@user AND x.submitted_at IS NOT NULL) AS best_score,
+        (SELECT COUNT(*) FROM training_files f WHERE f.training_id=t.id) AS file_count,
+        (SELECT group_concat(DISTINCT f.kind) FROM training_files f WHERE f.training_id=t.id) AS kinds,
+        (SELECT COUNT(*) FROM training_assignments z WHERE z.training_id=t.id) AS assigned_count,
+        (SELECT COUNT(*) FROM training_progress z WHERE z.training_id=t.id AND z.completed_at IS NOT NULL) AS completed_count
+      FROM trainings t
+      LEFT JOIN training_assignments a ON a.training_id=t.id AND a.user_id=@user
+      LEFT JOIN training_progress p ON p.training_id=t.id AND p.user_id=@user
+      LEFT JOIN exams e ON e.training_id=t.id AND e.active=1
+      ORDER BY t.updated_at DESC`).all({user:req.user.id});
+    const manager=canManage(req.user);
+    const visible=rows.filter(t=>manager||(t.status==='published'&&(t.audience==='all'||isAssigned(t.id,req.user.id))));
+    const filtered=q?visible.filter(t=>(t.title+' '+t.description+' '+t.category+' '+t.body)
+      .toLocaleLowerCase('tr-TR').includes(q)):visible;
+    res.json({trainings:filtered.map(t=>({id:t.id,title:t.title,description:t.description,category:t.category,
+      audience:t.audience,status:t.status,updatedAt:t.updated_at,fileCount:t.file_count,
+      kinds:(t.kinds||'').split(',').filter(Boolean),hasText:!!t.body.trim(),
+      hasExam:!!t.exam_id,assigned:isAssigned(t.id,req.user.id),dueDate:t.due_date||null,
+      bestScore:t.best_score??null,examPassed:!!t.exam_passed,completedAt:t.completed_at||null,
+      ...trainingStatus(t),
+      ...(manager?{assignedCount:t.assigned_count,completedCount:t.completed_count}:{})}))});
+  }));
+  function isAssigned(trainingId,userId){
+    return !!db.prepare('SELECT 1 FROM training_assignments WHERE training_id=? AND user_id=?').get(trainingId,userId);
+  }
+
+  app.get(BASE+'/trainings/:id',auth,wrap((req,res)=>{
+    const t=loadTraining(req.params.id);
+    if(!canView(req.user,t))return fail(res,404,'Eğitim bulunamadı.');
+    const files=db.prepare('SELECT * FROM training_files WHERE training_id=? ORDER BY sort,created_at').all(t.id);
+    const progress=db.prepare('SELECT * FROM training_progress WHERE training_id=? AND user_id=?').get(t.id,req.user.id);
+    const assignment=db.prepare('SELECT due_date FROM training_assignments WHERE training_id=? AND user_id=?').get(t.id,req.user.id);
+    const exam=examFor(t.id);
+    const manager=canManage(req.user);
+    const attempts=exam?db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? ORDER BY started_at DESC')
+      .all(exam.id,req.user.id).map(closeExpired).map(attemptSummary):[];
+    const out={id:t.id,title:t.title,description:t.description,category:t.category,body:t.body,
+      audience:t.audience,status:t.status,createdAt:t.created_at,updatedAt:t.updated_at,
+      files:files.map(fileOut),progress:progressOut(progress),assigned:!!assignment,dueDate:assignment?.due_date||null,
+      exam:manager?fullExam(exam):(exam?.active?publicExam(exam):null),attempts};
+    if(manager){
+      out.assignments=db.prepare(`SELECT a.user_id AS userId,a.due_date AS dueDate,a.assigned_at AS assignedAt
+        FROM training_assignments a WHERE a.training_id=?`).all(t.id);
+    }
+    res.json({training:out});
+  }));
+
+  // ---------- Eğitim yönetimi ----------
+  function readTraining(body){
+    const title=clean(body?.title,200);
+    if(!title)throw httpError(400,'Eğitim başlığı gerekli.');
+    const audience=body?.audience==='all'?'all':'assigned';
+    const status=['draft','published','archived'].includes(body?.status)?body.status:'draft';
+    return {title,description:clean(body?.description,2000),category:clean(body?.category,80),
+      body:typeof body?.body==='string'?body.body.slice(0,100000):'',audience,status};
+  }
+  app.post(BASE+'/trainings',auth,manage,wrap((req,res)=>{
+    const t=readTraining(req.body);
+    const id=uuid(),ts=now();
+    db.transaction(()=>{
+      db.prepare('INSERT INTO trainings(id,title,description,category,body,audience,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(id,t.title,t.description,t.category,t.body,t.audience,t.status,req.user.id,ts,ts);
+      audit(req.user.id,'training.create',id,{title:t.title});
+    })();
+    res.status(201).json({id});
+  }));
+  app.put(BASE+'/trainings/:id',auth,manage,wrap((req,res)=>{
+    const old=loadTraining(req.params.id);
+    if(!old)return fail(res,404,'Eğitim bulunamadı.');
+    const t=readTraining(req.body);
+    db.transaction(()=>{
+      db.prepare('UPDATE trainings SET title=?,description=?,category=?,body=?,audience=?,status=?,updated_at=? WHERE id=?')
+        .run(t.title,t.description,t.category,t.body,t.audience,t.status,now(),old.id);
+      audit(req.user.id,'training.update',old.id,{status:t.status});
+    })();
+    res.json({ok:true});
+  }));
+
+  app.put(BASE+'/trainings/:id/assignments',auth,manage,wrap((req,res)=>{
+    const t=loadTraining(req.params.id);
+    if(!t)return fail(res,404,'Eğitim bulunamadı.');
+    const list=req.body?.assignments;
+    if(!Array.isArray(list)||list.length>5000)return fail(res,400,'Atama listesi geçersiz.');
+    const wanted=new Map();
+    for(const item of list){
+      if(typeof item?.userId!=='string')return fail(res,400,'Atama listesi geçersiz.');
+      if(item.dueDate&&!validDate(item.dueDate))return fail(res,400,'Son tarih geçersiz.');
+      wanted.set(item.userId,item.dueDate||null);
+    }
+    const known=new Set(db.prepare('SELECT id FROM users').all().map(u=>u.id));
+    for(const id of wanted.keys())if(!known.has(id))return fail(res,400,'Bilinmeyen kullanıcı.');
+    const ts=now();
+    db.transaction(()=>{
+      const existing=db.prepare('SELECT user_id FROM training_assignments WHERE training_id=?').all(t.id).map(r=>r.user_id);
+      for(const id of existing)if(!wanted.has(id))
+        db.prepare('DELETE FROM training_assignments WHERE training_id=? AND user_id=?').run(t.id,id);
+      const upsert=db.prepare(`INSERT INTO training_assignments(training_id,user_id,due_date,assigned_by,assigned_at) VALUES(?,?,?,?,?)
+        ON CONFLICT(training_id,user_id) DO UPDATE SET due_date=excluded.due_date`);
+      for(const [id,due] of wanted)upsert.run(t.id,id,due,req.user.id,ts);
+      audit(req.user.id,'training.assign',t.id,{count:wanted.size});
+    })();
+    res.json({ok:true,count:wanted.size});
+  }));
+
+  // ---------- Dosyalar ----------
+  app.post(BASE+'/trainings/:id/files',auth,manage,wrap(async(req,res)=>{
+    const t=loadTraining(req.params.id);
+    if(!t)return fail(res,404,'Eğitim bulunamadı.');
+    const name=clean(String(req.query.name||''),200).replace(/[\\/\0]/g,'_');
+    const ext=path.extname(name).slice(1).toLowerCase();
+    const type=FILE_TYPES[ext];
+    if(!name||!type)return fail(res,400,'Desteklenen dosya türleri: '+allowedExtensions.join(', '));
+    const declared=Number(req.get('content-length')||0);
+    const limit=MAX_UPLOAD_MB*1024*1024;
+    if(declared>limit)return fail(res,413,'Dosya en fazla '+MAX_UPLOAD_MB+' MB olabilir.');
+    const id=uuid();
+    const target=path.join(uploadDir,id);
+    let size=0;
+    const counter=new Transform({transform(chunk,_enc,cb){
+      size+=chunk.length;
+      if(size>limit)return cb(httpError(413,'Dosya en fazla '+MAX_UPLOAD_MB+' MB olabilir.'));
+      cb(null,chunk);
+    }});
+    try{
+      await pipeline(req,counter,fs.createWriteStream(target,{mode:0o600,flags:'wx'}));
+    }catch(error){
+      fs.rmSync(target,{force:true});
+      if(error.status===413)return fail(res,413,error.message);
+      throw error;
+    }
+    if(!size){fs.rmSync(target,{force:true});return fail(res,400,'Dosya boş.');}
+    const sort=(db.prepare('SELECT MAX(sort) AS m FROM training_files WHERE training_id=?').get(t.id).m??-1)+1;
+    db.transaction(()=>{
+      db.prepare('INSERT INTO training_files(id,training_id,original_name,mime,kind,size,sort,created_at) VALUES(?,?,?,?,?,?,?,?)')
+        .run(id,t.id,name,type.mime,type.kind,size,sort,now());
+      db.prepare('UPDATE trainings SET updated_at=? WHERE id=?').run(now(),t.id);
+      audit(req.user.id,'training.file.add',t.id,{file:name,size});
+    })();
+    res.status(201).json({file:fileOut({id,original_name:name,mime:type.mime,kind:type.kind,size})});
+  }));
+  app.delete(BASE+'/trainings/:id/files/:fileId',auth,manage,wrap((req,res)=>{
+    const f=db.prepare('SELECT * FROM training_files WHERE id=? AND training_id=?').get(req.params.fileId,req.params.id);
+    if(!f)return fail(res,404,'Dosya bulunamadı.');
+    db.transaction(()=>{
+      db.prepare('DELETE FROM training_files WHERE id=?').run(f.id);
+      audit(req.user.id,'training.file.delete',f.training_id,{file:f.original_name});
+    })();
+    fs.rmSync(path.join(uploadDir,f.id),{force:true});
+    res.json({ok:true});
+  }));
+  app.patch(BASE+'/trainings/:id/files/order',auth,manage,wrap((req,res)=>{
+    const ids=req.body?.ids;
+    if(!Array.isArray(ids)||ids.some(x=>typeof x!=='string'))return fail(res,400,'Sıralama geçersiz.');
+    const update=db.prepare('UPDATE training_files SET sort=? WHERE id=? AND training_id=?');
+    db.transaction(()=>ids.forEach((id,i)=>update.run(i,id,req.params.id)))();
+    res.json({ok:true});
+  }));
+  app.get(BASE+'/files/:id',auth,wrap((req,res)=>{
+    const f=db.prepare('SELECT * FROM training_files WHERE id=?').get(req.params.id);
+    if(!f||!canView(req.user,loadTraining(f.training_id)))return fail(res,404,'Dosya bulunamadı.');
+    const inline=f.kind!=='download';
+    res.setHeader('Content-Disposition',(inline?'inline':'attachment')+"; filename*=UTF-8''"+encodeURIComponent(f.original_name));
+    res.setHeader('Cache-Control','private, max-age=3600');
+    res.sendFile(path.join(uploadDir,f.id),{headers:{'Content-Type':f.mime},acceptRanges:true,dotfiles:'deny'},
+      error=>{if(error&&!res.headersSent)fail(res,404,'Dosya bulunamadı.');});
+  }));
+
+  // ---------- İlerleme takibi ----------
+  app.post(BASE+'/trainings/:id/progress',auth,wrap((req,res)=>{
+    const t=loadTraining(req.params.id);
+    if(!canView(req.user,t))return fail(res,404,'Eğitim bulunamadı.');
+    const body=req.body||{};
+    const seconds=Math.max(0,Math.min(120,Math.round(Number(body.seconds)||0)));
+    const position=Math.max(0,Number(body.position)||0);
+    const ts=now();
+    db.transaction(()=>{
+      db.prepare(`INSERT INTO training_progress(user_id,training_id,first_viewed_at,last_viewed_at) VALUES(?,?,?,?)
+        ON CONFLICT(user_id,training_id) DO NOTHING`).run(req.user.id,t.id,ts,ts);
+      db.prepare(`UPDATE training_progress SET view_count=view_count+?,seconds_spent=seconds_spent+?,
+        video_position=MAX(video_position,?),last_viewed_at=?,completed_at=COALESCE(completed_at,?)
+        WHERE user_id=? AND training_id=?`)
+        .run(body.open?1:0,seconds,position,ts,body.complete===true?ts:null,req.user.id,t.id);
+      if(body.open)audit(req.user.id,'training.view',t.id);
+      if(body.complete===true)audit(req.user.id,'training.complete',t.id);
+    })();
+    res.json({progress:progressOut(db.prepare('SELECT * FROM training_progress WHERE user_id=? AND training_id=?').get(req.user.id,t.id))});
+  }));
+
+  // ---------- Sınav yönetimi ----------
+  app.put(BASE+'/trainings/:id/exam',auth,manage,wrap((req,res)=>{
+    const t=loadTraining(req.params.id);
+    if(!t)return fail(res,404,'Eğitim bulunamadı.');
+    const b=req.body||{};
+    const qs=b.questions;
+    if(!Array.isArray(qs)||qs.length<1||qs.length>200)return fail(res,400,'Sınavda 1-200 arası soru olmalı.');
+    const questions=[];
+    for(const [i,q] of qs.entries()){
+      const text=clean(q?.text,2000);
+      const options=Array.isArray(q?.options)?q.options.map(o=>clean(o,500)):[];
+      if(!text||options.length<2||options.length>8||options.some(o=>!o))
+        return fail(res,400,(i+1)+'. soru: soru metni ve 2-8 dolu seçenek gerekli.');
+      if(!Number.isInteger(q.correct)||q.correct<0||q.correct>=options.length)
+        return fail(res,400,(i+1)+'. soru: doğru cevabı işaretleyin.');
+      questions.push({id:typeof q.id==='string'&&/^[a-zA-Z0-9-]{1,40}$/.test(q.id)?q.id:crypto.randomUUID().slice(0,8),
+        text,options,correct:q.correct});
+    }
+    if(new Set(questions.map(q=>q.id)).size!==questions.length)questions.forEach(q=>{q.id=crypto.randomUUID().slice(0,8);});
+    const int=(v,min,max,def)=>Number.isInteger(v)&&v>=min&&v<=max?v:def;
+    const values={title:clean(b.title,200)||t.title+' sınavı',pass:int(b.passScore,1,100,70),
+      time:int(b.timeLimitMin,0,600,0),max:int(b.maxAttempts,0,50,0),
+      req:b.requireCompletion===false?0:1,shuffle:b.shuffle===false?0:1,show:b.showAnswers===true?1:0,
+      active:b.active===false?0:1};
+    const old=db.prepare('SELECT id,version FROM exams WHERE training_id=?').get(t.id);
+    db.transaction(()=>{
+      if(old){
+        db.prepare('UPDATE exams SET title=?,pass_score=?,time_limit_min=?,max_attempts=?,require_completion=?,shuffle=?,show_answers=?,questions=?,active=?,version=version+1,updated_by=?,updated_at=? WHERE id=?')
+          .run(values.title,values.pass,values.time,values.max,values.req,values.shuffle,values.show,JSON.stringify(questions),values.active,req.user.id,now(),old.id);
+      }else{
+        db.prepare('INSERT INTO exams(id,training_id,title,pass_score,time_limit_min,max_attempts,require_completion,shuffle,show_answers,questions,active,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(uuid(),t.id,values.title,values.pass,values.time,values.max,values.req,values.shuffle,values.show,JSON.stringify(questions),values.active,req.user.id,now());
+      }
+      audit(req.user.id,'exam.save',t.id,{questions:questions.length});
+    })();
+    res.json({ok:true});
+  }));
+
+  // ---------- Sınava girme ----------
+  const shuffle=list=>{
+    const a=[...list];
+    for(let i=a.length-1;i>0;i--){const j=crypto.randomInt(i+1);[a[i],a[j]]=[a[j],a[i]];}
+    return a;
+  };
+  app.post(BASE+'/exams/:id/attempts',auth,wrap((req,res)=>{
+    const raw=db.prepare('SELECT * FROM exams WHERE id=?').get(req.params.id);
+    const t=raw&&loadTraining(raw.training_id);
+    if(!raw||!canView(req.user,t))return fail(res,404,'Sınav bulunamadı.');
+    if(!raw.active)return fail(res,409,'Bu sınav şu anda kapalı.');
+    const exam={...raw,questions:parseJson(raw.questions,[])};
+    const attempts=db.prepare('SELECT * FROM exam_attempts WHERE exam_id=? AND user_id=? ORDER BY started_at DESC')
+      .all(exam.id,req.user.id).map(closeExpired);
+    const open=attempts.find(a=>!a.submitted_at);
+    if(open)return res.json({attempt:attemptForUser(open,req.user,exam)});
+    if(exam.max_attempts&&attempts.length>=exam.max_attempts)
+      return fail(res,409,'Deneme hakkınız doldu. Kalite birimiyle görüşün.');
+    if(attempts.some(a=>a.passed))return fail(res,409,'Bu sınavı zaten geçtiniz.');
+    if(exam.require_completion&&!canManage(req.user)){
+      const p=db.prepare('SELECT completed_at FROM training_progress WHERE user_id=? AND training_id=?').get(req.user.id,t.id);
+      if(!p?.completed_at)return fail(res,409,'Sınava girmeden önce eğitimi tamamlayın.');
+    }
+    // Soru ve seçenek sırası karıştırılır; doğru cevap indeksi yeni sıraya göre saklanır.
+    const questions=(exam.shuffle?shuffle(exam.questions):exam.questions).map(q=>{
+      const order=exam.shuffle?shuffle(q.options.map((_,i)=>i)):q.options.map((_,i)=>i);
+      return {id:q.id,text:q.text,options:order.map(i=>q.options[i]),correct:order.indexOf(q.correct)};
+    });
+    const id=uuid();
+    const deadline=exam.time_limit_min?Date.now()+exam.time_limit_min*60000:null;
+    db.transaction(()=>{
+      db.prepare('INSERT INTO exam_attempts(id,exam_id,user_id,exam_version,questions,started_at,deadline_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id,exam.id,req.user.id,exam.version,JSON.stringify(questions),now(),deadline);
+      audit(req.user.id,'exam.start',id,{examId:exam.id});
+    })();
+    res.status(201).json({attempt:attemptForUser(db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(id),req.user,exam)});
+  }));
+  function loadAttempt(req,res){
+    let a=db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(req.params.id);
+    if(!a||(a.user_id!==req.user.id&&!canManage(req.user))){fail(res,404,'Sınav denemesi bulunamadı.');return null;}
+    return closeExpired(a);
+  }
+  app.get(BASE+'/attempts/:id',auth,wrap((req,res)=>{
+    const a=loadAttempt(req,res);if(!a)return;
+    const exam=db.prepare('SELECT * FROM exams WHERE id=?').get(a.exam_id);
+    res.json({attempt:attemptForUser(a,req.user,exam)});
+  }));
+  const validAnswers=answers=>answers&&typeof answers==='object'&&!Array.isArray(answers)&&
+    Object.keys(answers).length<=200&&Object.values(answers).every(v=>Number.isInteger(v));
+  // Ara kayıt: bağlantı koparsa cevaplar kaybolmaz.
+  app.patch(BASE+'/attempts/:id',auth,wrap((req,res)=>{
+    const a=loadAttempt(req,res);if(!a)return;
+    if(a.user_id!==req.user.id)return fail(res,403,'Yalnızca kendi sınavınızı yanıtlayabilirsiniz.');
+    if(a.submitted_at)return fail(res,409,'Sınav zaten gönderildi.');
+    if(!validAnswers(req.body?.answers))return fail(res,400,'Cevaplar geçersiz.');
+    db.prepare('UPDATE exam_attempts SET answers=? WHERE id=? AND submitted_at IS NULL').run(JSON.stringify(req.body.answers),a.id);
+    res.json({ok:true});
+  }));
+  app.post(BASE+'/attempts/:id/submit',auth,wrap((req,res)=>{
+    const a=loadAttempt(req,res);if(!a)return;
+    if(a.user_id!==req.user.id)return fail(res,403,'Yalnızca kendi sınavınızı gönderebilirsiniz.');
+    if(a.submitted_at)return fail(res,409,'Sınav zaten gönderildi veya süresi doldu.');
+    if(!validAnswers(req.body?.answers))return fail(res,400,'Cevaplar geçersiz.');
+    db.transaction(()=>gradeAttempt(a,req.body.answers))();
+    const exam=db.prepare('SELECT * FROM exams WHERE id=?').get(a.exam_id);
+    res.json({attempt:attemptForUser(db.prepare('SELECT * FROM exam_attempts WHERE id=?').get(a.id),req.user,exam)});
+  }));
+
+  // ---------- Kalite raporları ----------
+  const reportRows=(where,params)=>db.prepare(`
+    SELECT u.id AS user_id,u.full_name,u.username,u.employee_no,u.department,u.role,u.active,
+      t.id AS training_id,t.title,t.category,t.status AS training_status,
+      a.due_date,a.assigned_at,p.view_count,p.seconds_spent,p.first_viewed_at,p.last_viewed_at,p.completed_at,
+      e.id AS exam_id,
+      (SELECT COUNT(*) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL) AS attempt_count,
+      (SELECT MAX(score) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL) AS best_score,
+      (SELECT MAX(passed) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id AND x.submitted_at IS NOT NULL) AS exam_passed,
+      (SELECT MAX(submitted_at) FROM exam_attempts x WHERE x.exam_id=e.id AND x.user_id=u.id) AS last_exam_at
+    FROM users u CROSS JOIN trainings t
+    LEFT JOIN training_assignments a ON a.training_id=t.id AND a.user_id=u.id
+    LEFT JOIN training_progress p ON p.training_id=t.id AND p.user_id=u.id
+    LEFT JOIN exams e ON e.training_id=t.id AND e.active=1
+    WHERE (a.user_id IS NOT NULL OR p.user_id IS NOT NULL) AND ${where}
+    ORDER BY u.full_name,t.title`).all(params).map(r=>({...r,...trainingStatus(r)}));
+  const rowOut=r=>({userId:r.user_id,fullName:r.full_name,username:r.username,employeeNo:r.employee_no,
+    department:r.department,trainingId:r.training_id,title:r.title,category:r.category,
+    assigned:!!r.assigned_at,dueDate:r.due_date,viewCount:r.view_count||0,secondsSpent:r.seconds_spent||0,
+    firstViewedAt:r.first_viewed_at,lastViewedAt:r.last_viewed_at,completedAt:r.completed_at,
+    hasExam:!!r.exam_id,attemptCount:r.attempt_count||0,bestScore:r.best_score??null,
+    examPassed:r.exam_id?!!r.exam_passed:null,lastExamAt:r.last_exam_at,status:r.status,overdue:r.overdue});
+
+  app.get(BASE+'/reports/employees',auth,manage,wrap((req,res)=>{
+    const users=db.prepare('SELECT id,username,full_name,employee_no,department,role,active FROM users ORDER BY full_name').all();
+    const rows=reportRows("t.status!='archived'",{});
+    const byUser=new Map(users.map(u=>[u.id,{id:u.id,username:u.username,fullName:u.full_name,
+      employeeNo:u.employee_no,department:u.department,role:u.role,active:!!u.active,
+      assigned:0,completed:0,inProgress:0,notStarted:0,overdue:0,examsPassed:0,examsFailed:0,
+      scores:[],secondsSpent:0,lastActivity:null}]));
+    for(const r of rows){
+      const u=byUser.get(r.user_id);if(!u)continue;
+      if(r.assigned_at)u.assigned++;
+      if(r.status==='completed')u.completed++;
+      else if(r.status==='not_started')u.notStarted++;
+      else u.inProgress++;
+      if(r.overdue)u.overdue++;
+      if(r.exam_id&&r.attempt_count){r.exam_passed?u.examsPassed++:u.examsFailed++;}
+      if(r.best_score!==null)u.scores.push(r.best_score);
+      u.secondsSpent+=r.seconds_spent||0;
+      for(const d of [r.last_viewed_at,r.last_exam_at])if(d&&(!u.lastActivity||d>u.lastActivity))u.lastActivity=d;
+    }
+    res.json({employees:[...byUser.values()].map(({scores,...u})=>({...u,
+      averageScore:scores.length?Math.round(scores.reduce((a,b)=>a+b,0)/scores.length):null}))});
+  }));
+  app.get(BASE+'/reports/employees/:id',auth,manage,wrap((req,res)=>{
+    const u=db.prepare('SELECT id,username,full_name,employee_no,department,role,active FROM users WHERE id=?').get(req.params.id);
+    if(!u)return fail(res,404,'Personel bulunamadı.');
+    const attempts=db.prepare(`SELECT x.*,t.title AS training_title,t.id AS training_id FROM exam_attempts x
+      JOIN exams e ON e.id=x.exam_id JOIN trainings t ON t.id=e.training_id
+      WHERE x.user_id=? ORDER BY x.started_at DESC`).all(u.id).map(closeExpired);
+    res.json({employee:{id:u.id,username:u.username,fullName:u.full_name,employeeNo:u.employee_no,
+      department:u.department,role:u.role,active:!!u.active},
+      trainings:reportRows('u.id=@id',{id:u.id}).map(rowOut),
+      attempts:attempts.map(a=>({...attemptSummary(a),trainingId:a.training_id,trainingTitle:a.training_title}))});
+  }));
+  app.get(BASE+'/reports/trainings/:id',auth,manage,wrap((req,res)=>{
+    const t=loadTraining(req.params.id);
+    if(!t)return fail(res,404,'Eğitim bulunamadı.');
+    res.json({training:{id:t.id,title:t.title},rows:reportRows('t.id=@id',{id:t.id}).map(rowOut)});
+  }));
+  app.get(BASE+'/reports/export.csv',auth,manage,wrap((req,res)=>{
+    const statusText={completed:'Tamamlandı',exam_pending:'Sınav bekliyor',in_progress:'Devam ediyor',not_started:'Başlamadı'};
+    const cell=v=>{
+      let s=v===null||v===undefined?'':String(v);
+      if(/^[=+\-@\t\r]/.test(s))s="'"+s; // Excel formül enjeksiyonuna karşı
+      return '"'+s.replace(/"/g,'""')+'"';
+    };
+    const date=v=>v?new Date(v).toLocaleString('tr-TR',{timeZone:process.env.TZ||'Europe/Istanbul'}):'';
+    const header=['Sicil No','Ad Soyad','Kullanıcı','Departman','Eğitim','Kategori','Atandı','Son Tarih','Durum','Gecikmede',
+      'Görüntüleme','Süre (dk)','İlk Görüntüleme','Son Görüntüleme','Tamamlanma','Sınav Deneme','En İyi Puan','Sınav Sonucu'];
+    const lines=[header.map(cell).join(';')];
+    for(const r of reportRows("t.status!='archived'",{}).map(rowOut)){
+      lines.push([r.employeeNo,r.fullName,r.username,r.department,r.title,r.category,r.assigned?'Evet':'Hayır',r.dueDate||'',
+        statusText[r.status],r.overdue?'Evet':'',r.viewCount,Math.round(r.secondsSpent/60),date(r.firstViewedAt),
+        date(r.lastViewedAt),date(r.completedAt),r.hasExam?r.attemptCount:'',r.bestScore??'',
+        r.hasExam?(r.examPassed?'Geçti':(r.attemptCount?'Kaldı':'Girmedi')):'Sınav yok'].map(cell).join(';'));
+    }
+    audit(req.user.id,'report.export','training');
+    res.setHeader('Content-Type','text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition','attachment; filename="egitim-raporu-'+today()+'.csv"');
+    res.send('﻿'+lines.join('\r\n'));
+  }));
+}

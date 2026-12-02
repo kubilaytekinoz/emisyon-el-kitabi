@@ -1,0 +1,543 @@
+import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {
+  ArrowDown,ArrowLeft,ArrowRight,ArrowUp,Award,BarChart3,CheckCircle2,ChevronLeft,ChevronRight,
+  CircleX,Clock3,Download,ExternalLink,FileText,GraduationCap,ListChecks,Pencil,Plus,Presentation,
+  Save,Search,Timer,Trash2,TriangleAlert,Upload,UserCheck,Users,Video,X
+} from 'lucide-react';
+import { api } from './api.js';
+import { niceDate, niceDateTime, roleLabel, Pill, SectionHeading, Empty } from './ui.jsx';
+import './training.css';
+
+const base=import.meta.env.BASE_URL.replace(/\/$/,'')+'/api';
+const fileUrl=f=>base+f.url;
+const canManage=user=>user?.role==='admin'||user?.role==='quality';
+const STATUS={
+  not_started:{label:'Başlamadı',tone:'neutral'},
+  in_progress:{label:'Devam ediyor',tone:'amber'},
+  exam_pending:{label:'Sınav bekliyor',tone:'blue'},
+  completed:{label:'Tamamlandı',tone:'green'}
+};
+const PUBLISH={draft:{label:'Taslak',tone:'amber'},published:{label:'Yayında',tone:'green'},archived:{label:'Arşiv',tone:'neutral'}};
+const KIND_ICON={video:Video,pdf:Presentation,image:Presentation,audio:Video,download:Download};
+const KIND_LABEL={video:'Video',pdf:'Slayt / PDF',image:'Görsel slayt',audio:'Ses',download:'Dosya'};
+export const duration=seconds=>{
+  const m=Math.round((seconds||0)/60);
+  if(!seconds)return '—';
+  if(m<1)return '<1 dk';
+  return m>=60?Math.floor(m/60)+' sa '+(m%60)+' dk':m+' dk';
+};
+const fileSize=bytes=>bytes>1048576?(bytes/1048576).toFixed(1)+' MB':Math.max(1,Math.round(bytes/1024))+' KB';
+function StatusPill({status,overdue}){
+  return <span className="pill-row"><Pill tone={STATUS[status]?.tone}>{STATUS[status]?.label}</Pill>{overdue&&<Pill tone="red">Gecikti</Pill>}</span>;
+}
+function Overlay({onClose,children}){
+  return <div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>{children}</div>;
+}
+// Basit ve güvenli metin biçimlendirme: "# başlık", "- madde", boş satır = paragraf.
+function RichText({text}){
+  const blocks=[];let list=null;
+  text.split('\n').forEach((line,i)=>{
+    const t=line.trim();
+    if(/^[-*•]\s+/.test(t)){
+      if(!list){list=[];blocks.push(<ul key={'u'+i}>{list}</ul>);}
+      list.push(<li key={i}>{t.replace(/^[-*•]\s+/,'')}</li>);return;
+    }
+    list=null;
+    if(!t)return;
+    if(/^#{1,3}\s/.test(t))blocks.push(<h3 key={i}>{t.replace(/^#+\s/,'')}</h3>);
+    else blocks.push(<p key={i}>{line}</p>);
+  });
+  return <div className="rich-text">{blocks}</div>;
+}
+
+// ---------------- Eğitim listesi ----------------
+export function TrainingsPage({user,notify,initialFilter}){
+  const manager=canManage(user);
+  const [trainings,setTrainings]=useState(null);
+  const [search,setSearch]=useState('');
+  const [filter,setFilter]=useState(initialFilter||'all');
+  const [selected,setSelected]=useState(null);
+  const [creating,setCreating]=useState(false);
+  const load=useCallback(()=>api('/trainings').then(r=>setTrainings(r.trainings)).catch(e=>notify(e.message,true)),[]);
+  useEffect(()=>{load();},[load]);
+  const filters=manager
+    ?[['all','Tümü'],['published','Yayında'],['draft','Taslak'],['archived','Arşiv']]
+    :[['all','Tümü'],['todo','Bekleyen'],['overdue','Geciken'],['completed','Tamamlanan']];
+  const list=useMemo(()=>{
+    const q=search.toLocaleLowerCase('tr-TR');
+    return (trainings||[]).filter(t=>{
+      if(q&&!(t.title+' '+t.description+' '+t.category).toLocaleLowerCase('tr-TR').includes(q))return false;
+      if(filter==='all')return manager?t.status!=='archived':true;
+      if(manager)return t.status===filter;
+      if(filter==='todo')return t.status!=='completed';
+      if(filter==='overdue')return t.overdue;
+      return t.status==='completed';
+    });
+  },[trainings,search,filter,manager]);
+  if(selected)return <TrainingView id={selected} user={user} notify={notify} onBack={()=>{setSelected(null);load();}}/>;
+  return <>
+    <SectionHeading kicker={manager?'EĞİTİM YÖNETİMİ':'KİŞİSEL GELİŞİM'} title={manager?'Eğitimler':'Eğitimlerim'}
+      description={manager?'Eğitim içeriklerini (metin, video, slayt) hazırla, personele ata ve sınav ekle.':'Sana atanan eğitimleri tamamla, eğitim sonu sınavlarına gir.'}
+      action={manager&&<button className="btn btn-primary" onClick={()=>setCreating(true)}><Plus size={17}/> Yeni eğitim</button>}/>
+    <div className="filter-bar training-filter">
+      <div className="search-field"><Search size={18}/><input placeholder="Eğitim adı, konu veya kategori ara..." value={search} onChange={e=>setSearch(e.target.value)}/></div>
+      <div className="segmented">{filters.map(([id,label])=><button key={id} className={filter===id?'active':''} onClick={()=>setFilter(id)}>{label}</button>)}</div>
+    </div>
+    {trainings===null?<div className="spinner center-spinner"/>:list.length?<div className="methods-grid">{list.map(t=>
+      <button key={t.id} className="method-card training-card" onClick={()=>setSelected(t.id)}>
+        <div className="method-card-top"><span className="method-icon"><GraduationCap size={22}/></span>
+          {manager?<Pill tone={PUBLISH[t.status].tone}>{PUBLISH[t.status].label}</Pill>:<StatusPill status={t.status} overdue={t.overdue}/>}</div>
+        <span className="method-code">{t.category||'Genel'}{t.dueDate&&' · Son tarih '+niceDate(t.dueDate)}</span>
+        <h3>{t.title}</h3>
+        <p>{t.description||'Açıklama yok.'}</p>
+        <div className="kind-tags">{t.hasText&&<span><FileText size={12}/> Metin</span>}
+          {t.kinds.map(k=>{const I=KIND_ICON[k]||FileText;return <span key={k}><I size={12}/> {KIND_LABEL[k]}</span>;})}
+          {t.hasExam&&<span><ListChecks size={12}/> Sınav</span>}</div>
+        <div className="method-footer">{manager
+          ?<span><Users size={15}/> {t.audience==='all'?'Herkese açık':t.assignedCount+' atama'} · {t.completedCount} tamamlayan</span>
+          :<span>{t.hasExam?(t.examPassed?<><Award size={15}/> Sınav: {t.bestScore} puan</>:t.bestScore!==null?<><CircleX size={15}/> En iyi: {t.bestScore}</>:<><ListChecks size={15}/> Sınav var</>):(t.completedAt?<><CheckCircle2 size={15}/> {niceDate(t.completedAt)}</>:'Sınav yok')}</span>}
+          <ArrowRight size={18}/></div>
+      </button>)}</div>:
+      <Empty icon={GraduationCap} title={search?'Eğitim bulunamadı':'Henüz eğitim yok'} detail={manager?'Yeni eğitim oluşturarak başlayın.':'Sana atanmış bir eğitim olduğunda burada görünecek.'}/>}
+    {creating&&<TrainingEditor onClose={()=>setCreating(false)} notify={notify} onSaved={id=>{setCreating(false);setSelected(id);}}/>}
+  </>;
+}
+
+// ---------------- Eğitim detayı ve içerik görüntüleyici ----------------
+function TrainingView({id,user,notify,onBack}){
+  const manager=canManage(user);
+  const [t,setT]=useState(null);
+  const [tab,setTab]=useState('content');
+  const [modal,setModal]=useState(null);
+  const [attemptId,setAttemptId]=useState(null);
+  const [videoOk,setVideoOk]=useState({});
+  const load=useCallback(()=>api('/trainings/'+id).then(r=>setT(r.training)).catch(e=>{notify(e.message,true);onBack();}),[id]);
+  useEffect(()=>{load();},[load]);
+  // Görüntüleme kaydı ve 30 sn'de bir süre bildirimi (sekme görünürken).
+  // Kalite/yönetici önizlemesi, kendisine atanmadıkça personel kaydı oluşturmaz.
+  const position=useRef(0);
+  const track=!!t&&(!manager||t.assigned);
+  useEffect(()=>{
+    if(!track)return;
+    api('/trainings/'+id+'/progress',{method:'POST',body:{open:true}}).catch(()=>{});
+    let last=Date.now();
+    const tick=()=>{
+      const now=Date.now();const seconds=Math.round((now-last)/1000);last=now;
+      if(document.visibilityState!=='visible'||seconds<1)return;
+      api('/trainings/'+id+'/progress',{method:'POST',body:{seconds:Math.min(seconds,120),position:position.current}}).catch(()=>{});
+    };
+    const timer=setInterval(tick,30000);
+    const vis=()=>{if(document.visibilityState==='visible')last=Date.now();else tick();};
+    document.addEventListener('visibilitychange',vis);
+    return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',vis);tick();};
+  },[id,track]);
+  if(attemptId)return <ExamRunner attemptId={attemptId} notify={notify} onExit={()=>{setAttemptId(null);load();}}/>;
+  if(!t)return <div className="spinner center-spinner"/>;
+  const videos=t.files.filter(f=>f.kind==='video');
+  const images=t.files.filter(f=>f.kind==='image');
+  const completed=!!t.progress?.completedAt;
+  const videosWatched=videos.every(v=>videoOk[v.id]);
+  const complete=async()=>{
+    try{await api('/trainings/'+id+'/progress',{method:'POST',body:{complete:true,seconds:0}});
+      notify('Eğitim tamamlandı olarak kaydedildi.');load();}catch(e){notify(e.message,true);}
+  };
+  const startExam=async()=>{
+    try{const r=await api('/exams/'+t.exam.id+'/attempts',{method:'POST',body:{}});setAttemptId(r.attempt.id);}
+    catch(e){notify(e.message,true);}
+  };
+  const exam=t.exam;
+  const passed=t.attempts.some(a=>a.passed);
+  const submitted=t.attempts.filter(a=>a.submittedAt);
+  const openAttempt=t.attempts.find(a=>!a.submittedAt);
+  const attemptsLeft=exam&&exam.maxAttempts?Math.max(0,exam.maxAttempts-submitted.length):null;
+  const examBlocked=!exam?.active?'Sınav kapalı.':passed?null:(exam.requireCompletion&&!completed&&!manager)?'Önce eğitimi tamamlayın.':attemptsLeft===0?'Deneme hakkınız doldu.':null;
+  const setStatus=async status=>{
+    try{await api('/trainings/'+id,{method:'PUT',body:{...t,status}});notify('Durum güncellendi.');load();}
+    catch(e){notify(e.message,true);}
+  };
+  return <div className="detail-page">
+    <button className="back-link" onClick={onBack}><ArrowLeft size={16}/> Eğitimlere dön</button>
+    <div className="detail-hero"><div>
+      <span className="eyebrow">{(t.category||'EĞİTİM').toLocaleUpperCase('tr-TR')}{t.dueDate&&' · SON TARİH '+niceDate(t.dueDate)}</span>
+      <h1>{t.title}</h1>{t.description&&<p>{t.description}</p>}
+      <div className="inline-tags">{manager&&<Pill tone={PUBLISH[t.status].tone}>{PUBLISH[t.status].label}</Pill>}
+        {manager&&<Pill tone="blue">{t.audience==='all'?'Herkese açık':(t.assignments?.length||0)+' kişiye atandı'}</Pill>}
+        <Pill tone={completed?'green':'amber'}>{completed?'Tamamladın · '+niceDate(t.progress.completedAt):'Tamamlanmadı'}</Pill>
+        {exam&&<Pill tone={passed?'green':'neutral'}>{passed?'Sınav geçildi':'Sınav: geçme notu '+exam.passScore}</Pill>}</div></div>
+      {manager&&<div className="detail-actions wrap">
+        <button className="btn btn-outline" onClick={()=>setModal('edit')}><Pencil size={16}/> Düzenle</button>
+        <button className="btn btn-outline" onClick={()=>setModal('exam')}><ListChecks size={16}/> {exam?'Sınavı düzenle':'Sınav ekle'}</button>
+        <button className="btn btn-outline" onClick={()=>setModal('assign')}><UserCheck size={16}/> Personel ata</button>
+        {t.status!=='published'?<button className="btn btn-primary" onClick={()=>setStatus('published')}>Yayınla</button>
+          :<button className="btn btn-outline" onClick={()=>window.confirm('Eğitim arşivlensin mi? Personel artık göremez, kayıtlar korunur.')&&setStatus('archived')}>Arşivle</button>}
+      </div>}
+    </div>
+    {manager&&<div className="tabs"><button className={tab==='content'?'active':''} onClick={()=>setTab('content')}>İçerik</button>
+      <button className={tab==='report'?'active':''} onClick={()=>setTab('report')}>Katılım durumu</button></div>}
+    {tab==='report'?<TrainingReport id={id} notify={notify}/>:
+    <div className="detail-layout"><div className="detail-main stack">
+      {!t.body.trim()&&!t.files.length&&<Empty icon={FileText} title="İçerik eklenmemiş" detail={manager?'Düzenle butonundan metin veya dosya ekleyin.':'Kalite birimi içerik eklediğinde burada görünecek.'}/>}
+      {t.body.trim()&&<section className="panel padded"><RichText text={t.body}/></section>}
+      {videos.map(v=><section className="panel media-panel" key={v.id}><div className="media-title"><Video size={17}/> {v.name}{videoOk[v.id]&&<Pill tone="green">İzlendi</Pill>}</div>
+        <VideoPlayer file={v} onProgress={p=>{position.current=Math.max(position.current,p);}} onWatched={()=>setVideoOk(s=>({...s,[v.id]:true}))}/></section>)}
+      {images.length>0&&<section className="panel media-panel"><div className="media-title"><Presentation size={17}/> Slaytlar</div><SlideViewer files={images}/></section>}
+      {t.files.filter(f=>f.kind==='pdf').map(f=><section className="panel media-panel" key={f.id}>
+        <div className="media-title"><Presentation size={17}/> {f.name}<a className="text-button" href={fileUrl(f)} target="_blank" rel="noreferrer">Tam ekran <ExternalLink size={13}/></a></div>
+        <iframe className="pdf-frame" src={fileUrl(f)} title={f.name}/></section>)}
+      {t.files.filter(f=>f.kind==='audio').map(f=><section className="panel media-panel" key={f.id}><div className="media-title">{f.name}</div><audio controls src={fileUrl(f)} className="audio-player"/></section>)}
+      {t.files.some(f=>f.kind==='download')&&<section className="panel padded"><h3 className="small-title">Ek dosyalar</h3>
+        {t.files.filter(f=>f.kind==='download').map(f=><a key={f.id} className="download-row" href={fileUrl(f)}><Download size={16}/><span>{f.name}</span><small>{fileSize(f.size)}</small></a>)}</section>}
+    </div>
+    <aside className="detail-side">
+      <div className="aside-panel progress-aside"><div className="aside-heading"><CheckCircle2 size={20}/><h3>İlerleme</h3></div>
+        <div className="mini-stats"><div><small>Görüntüleme</small><strong>{t.progress?.viewCount||1}</strong></div><div><small>Süre</small><strong>{duration(t.progress?.secondsSpent)}</strong></div></div>
+        {!track?<p className="hint-text">Önizleme modu: bu eğitim size atanmadığı için ilerlemeniz kaydedilmez. Personelin durumunu "Katılım durumu" sekmesinde görebilirsiniz.</p>:completed?<p className="ok-text"><CheckCircle2 size={15}/> {niceDateTime(t.progress.completedAt)} tarihinde tamamlandı.</p>:<>
+          {videos.length>0&&!videosWatched&&<p className="hint-text">Tamamlamak için videoları sonuna kadar izleyin.</p>}
+          <button className="btn btn-primary btn-wide" disabled={videos.length>0&&!videosWatched} onClick={complete}><CheckCircle2 size={16}/> Eğitimi okudum / izledim</button></>}
+      </div>
+      {exam&&<div className="aside-panel exam-aside"><div className="aside-heading"><ListChecks size={20}/><h3>{exam.title}</h3></div>
+        <ul className="exam-facts"><li>{exam.questionCount} soru</li><li>Geçme notu: {exam.passScore}</li>
+          <li>{exam.timeLimitMin?'Süre: '+exam.timeLimitMin+' dk':'Süre sınırı yok'}</li>
+          <li>{exam.maxAttempts?'Deneme hakkı: '+exam.maxAttempts+(attemptsLeft!==null?' (kalan '+attemptsLeft+')':''):'Sınırsız deneme'}</li></ul>
+        {submitted.length>0&&<div className="attempt-list">{submitted.map((a,i)=><div key={a.id} className="attempt-item">
+          <span>{submitted.length-i}. deneme · {niceDate(a.submittedAt)}</span><Pill tone={a.passed?'green':'red'}>{a.score} puan</Pill></div>)}</div>}
+        {passed?<p className="ok-text"><Award size={15}/> Sınavı başarıyla geçtin.</p>:
+          <><button className="btn btn-primary btn-wide" disabled={!!examBlocked&&!openAttempt} onClick={startExam}>{openAttempt?'Sınava devam et':'Sınava başla'} <ArrowRight size={16}/></button>
+          {examBlocked&&!openAttempt&&<p className="hint-text">{examBlocked}</p>}</>}
+      </div>}
+    </aside></div>}
+    {modal==='edit'&&<TrainingEditor training={t} onClose={()=>setModal(null)} notify={notify} onSaved={()=>{setModal(null);load();}} onFilesChanged={load}/>}
+    {modal==='exam'&&<ExamEditor training={t} onClose={()=>setModal(null)} notify={notify} onSaved={()=>{setModal(null);load();}}/>}
+    {modal==='assign'&&<AssignModal training={t} onClose={()=>setModal(null)} notify={notify} onSaved={()=>{setModal(null);load();}}/>}
+  </div>;
+}
+// İleri sarma ile atlanan kısımlar "izlendi" sayılmaz.
+function VideoPlayer({file,onProgress,onWatched}){
+  const last=useRef(0);const watched=useRef(0);const done=useRef(false);
+  const update=e=>{
+    const v=e.currentTarget;
+    if(v.currentTime-last.current<2.5&&v.currentTime>last.current)watched.current+=v.currentTime-last.current;
+    last.current=v.currentTime;
+    onProgress(v.currentTime);
+    if(!done.current&&v.duration&&watched.current>=v.duration*0.9){done.current=true;onWatched();}
+  };
+  return <video className="video-player" controls preload="metadata" src={fileUrl(file)} onTimeUpdate={update}
+    onSeeking={e=>{last.current=e.currentTarget.currentTime;}} controlsList="nodownload"/>;
+}
+function SlideViewer({files}){
+  const [i,setI]=useState(0);
+  useEffect(()=>{
+    const key=e=>{if(e.key==='ArrowRight')setI(x=>Math.min(files.length-1,x+1));if(e.key==='ArrowLeft')setI(x=>Math.max(0,x-1));};
+    window.addEventListener('keydown',key);return ()=>window.removeEventListener('keydown',key);
+  },[files.length]);
+  const f=files[Math.min(i,files.length-1)];
+  return <div className="slide-viewer"><div className="slide-stage"><img src={fileUrl(f)} alt={f.name}/></div>
+    <div className="slide-controls"><button className="icon-button" disabled={i===0} onClick={()=>setI(i-1)} aria-label="Önceki"><ChevronLeft size={20}/></button>
+      <span>{i+1} / {files.length}</span>
+      <button className="icon-button" disabled={i>=files.length-1} onClick={()=>setI(i+1)} aria-label="Sonraki"><ChevronRight size={20}/></button></div></div>;
+}
+
+// ---------------- Sınav ekranı ----------------
+function ExamRunner({attemptId,notify,onExit}){
+  const [attempt,setAttempt]=useState(null);
+  const [answers,setAnswers]=useState({});
+  const [left,setLeft]=useState(null);
+  const [busy,setBusy]=useState(false);
+  const saveTimer=useRef(null);
+  useEffect(()=>{api('/attempts/'+attemptId).then(r=>{setAttempt(r.attempt);setAnswers(r.attempt.savedAnswers||{});}).catch(e=>{notify(e.message,true);onExit();});},[attemptId]);
+  const submit=useCallback(async(auto=false)=>{
+    if(!auto&&!window.confirm('Sınavı göndermek istiyor musunuz? Gönderdikten sonra cevaplar değiştirilemez.'))return;
+    setBusy(true);clearTimeout(saveTimer.current);
+    try{const r=await api('/attempts/'+attemptId+'/submit',{method:'POST',body:{answers:answersRef.current}});setAttempt(r.attempt);
+      if(auto)notify('Süre doldu, sınav otomatik gönderildi.');}
+    catch(e){notify(e.message,true);if(e.status===409)api('/attempts/'+attemptId).then(r=>setAttempt(r.attempt));}
+    finally{setBusy(false);}
+  },[attemptId]);
+  const answersRef=useRef(answers);answersRef.current=answers;
+  useEffect(()=>{
+    if(!attempt?.deadlineAt||attempt.submittedAt)return;
+    let t=null;let sent=false;
+    const tick=()=>{const s=Math.max(0,Math.round((attempt.deadlineAt-Date.now())/1000));setLeft(s);if(s===0&&!sent){sent=true;clearInterval(t);submit(true);}};
+    t=setInterval(tick,1000);tick();return ()=>clearInterval(t);
+  },[attempt?.deadlineAt,attempt?.submittedAt,submit]);
+  const choose=(qid,i)=>{
+    const next={...answers,[qid]:i};setAnswers(next);
+    clearTimeout(saveTimer.current);
+    saveTimer.current=setTimeout(()=>api('/attempts/'+attemptId,{method:'PATCH',body:{answers:next}}).catch(()=>{}),700);
+  };
+  if(!attempt)return <div className="spinner center-spinner"/>;
+  if(attempt.submittedAt)return <ExamResult attempt={attempt} onExit={onExit}/>;
+  const answered=attempt.questions.filter(q=>answers[q.id]!==undefined).length;
+  return <div className="exam-page">
+    <div className="exam-bar"><button className="back-link" onClick={onExit}><ArrowLeft size={16}/> Çık (cevaplar kaydedilir)</button>
+      <span className="exam-count">{answered}/{attempt.questions.length} cevaplandı</span>
+      {left!==null&&<span className={'exam-timer '+(left<60?'urgent':'')}><Timer size={16}/> {String(Math.floor(left/60)).padStart(2,'0')}:{String(left%60).padStart(2,'0')}</span>}</div>
+    <div className="tiny-progress exam-progress"><i style={{width:(answered/attempt.questions.length*100)+'%'}}/></div>
+    {attempt.questions.map((q,n)=><section className="panel padded question-card" key={q.id}>
+      <span className="eyebrow">SORU {n+1}</span><h3>{q.text}</h3>
+      <div role="radiogroup" className="option-list">{q.options.map((o,i)=><label key={i} className={'option-row '+(answers[q.id]===i?'selected':'')}>
+        <input type="radio" name={q.id} checked={answers[q.id]===i} onChange={()=>choose(q.id,i)}/>
+        <span className="option-letter">{String.fromCharCode(65+i)}</span><span>{o}</span></label>)}</div>
+    </section>)}
+    <div className="form-actions exam-submit">{answered<attempt.questions.length&&<span className="hint-text">{attempt.questions.length-answered} soru boş.</span>}
+      <button className="btn btn-primary" disabled={busy} onClick={()=>submit(false)}><CheckCircle2 size={16}/> Sınavı gönder</button></div>
+  </div>;
+}
+function ExamResult({attempt,onExit,inline=false}){
+  const reveal=attempt.questions.some(q=>q.correct!==undefined);
+  return <div className={inline?'':'exam-page'}>
+    {!inline&&<button className="back-link" onClick={onExit}><ArrowLeft size={16}/> Eğitime dön</button>}
+    <div className={'result-card '+(attempt.passed?'passed':'failed')}>
+      <div className="score-ring"><strong>{attempt.score}</strong><small>puan</small></div>
+      <div><h2>{attempt.passed?'Tebrikler, sınavı geçtin!':'Sınavı geçemedin'}</h2>
+        <p>{attempt.correctCount} / {attempt.total} doğru · {niceDateTime(attempt.submittedAt)}</p>
+        {!attempt.passed&&!inline&&<p>Eğitimi tekrar gözden geçirip deneme hakkın varsa yeniden girebilirsin.</p>}</div>
+    </div>
+    {reveal&&attempt.questions.map((q,n)=><section className="panel padded question-card" key={q.id}>
+      <span className="eyebrow">SORU {n+1} · {q.answer===q.correct?'DOĞRU':q.answer===null?'BOŞ':'YANLIŞ'}</span><h3>{q.text}</h3>
+      <div className="option-list">{q.options.map((o,i)=><div key={i} className={'option-row '+(i===q.correct?'correct':i===q.answer?'wrong':'')}>
+        <span className="option-letter">{String.fromCharCode(65+i)}</span><span>{o}</span>
+        {i===q.correct&&<CheckCircle2 size={16}/>}{i===q.answer&&i!==q.correct&&<CircleX size={16}/>}</div>)}</div>
+    </section>)}
+  </div>;
+}
+
+// ---------------- Eğitim düzenleyici ----------------
+function TrainingEditor({training,onClose,onSaved,onFilesChanged,notify}){
+  const [draft,setDraft]=useState({title:training?.title||'',description:training?.description||'',category:training?.category||'',
+    body:training?.body||'',audience:training?.audience||'assigned',status:training?.status||'draft'});
+  const [busy,setBusy]=useState(false);
+  const [files,setFiles]=useState(training?.files||[]);
+  const [uploads,setUploads]=useState([]);
+  const set=(k,v)=>setDraft(d=>({...d,[k]:v}));
+  const save=async e=>{
+    e.preventDefault();setBusy(true);
+    try{
+      if(training){await api('/trainings/'+training.id,{method:'PUT',body:draft});notify('Eğitim kaydedildi.');onSaved(training.id);}
+      else{const r=await api('/trainings',{method:'POST',body:draft});notify('Eğitim oluşturuldu. Şimdi dosya, sınav ve atama ekleyebilirsiniz.');onSaved(r.id);}
+    }catch(err){notify(err.message,true);}finally{setBusy(false);}
+  };
+  const upload=list=>{
+    for(const file of list){
+      const key=Math.random().toString(36).slice(2);
+      setUploads(u=>[...u,{key,name:file.name,pct:0}]);
+      const xhr=new XMLHttpRequest();
+      xhr.open('POST',base+'/trainings/'+training.id+'/files?name='+encodeURIComponent(file.name));
+      xhr.setRequestHeader('Content-Type','application/octet-stream');
+      xhr.upload.onprogress=e=>e.lengthComputable&&setUploads(u=>u.map(x=>x.key===key?{...x,pct:Math.round(e.loaded/e.total*100)}:x));
+      xhr.onload=()=>{
+        setUploads(u=>u.filter(x=>x.key!==key));
+        let data={};try{data=JSON.parse(xhr.responseText);}catch{}
+        if(xhr.status===201){setFiles(f=>[...f,data.file]);onFilesChanged?.();notify(file.name+' yüklendi.');}
+        else notify(data.error||(xhr.status===413?'Dosya çok büyük.':'Yükleme başarısız.'),true);
+      };
+      xhr.onerror=()=>{setUploads(u=>u.filter(x=>x.key!==key));notify(file.name+' yüklenemedi.',true);};
+      xhr.send(file);
+    }
+  };
+  const remove=async f=>{
+    if(!window.confirm(f.name+' silinsin mi?'))return;
+    try{await api('/trainings/'+training.id+'/files/'+f.id,{method:'DELETE',body:{}});setFiles(x=>x.filter(y=>y.id!==f.id));onFilesChanged?.();}
+    catch(e){notify(e.message,true);}
+  };
+  const move=async(i,dir)=>{
+    const next=[...files];const j=i+dir;if(j<0||j>=next.length)return;
+    [next[i],next[j]]=[next[j],next[i]];setFiles(next);
+    try{await api('/trainings/'+training.id+'/files/order',{method:'PATCH',body:{ids:next.map(f=>f.id)}});onFilesChanged?.();}catch(e){notify(e.message,true);}
+  };
+  return <Overlay onClose={onClose}><div className="drawer"><div className="drawer-head"><div><span className="eyebrow">KALİTE İŞLEMİ</span><h2>{training?'Eğitimi düzenle':'Yeni eğitim'}</h2></div>
+    <button className="icon-button" onClick={onClose} aria-label="Kapat"><X size={20}/></button></div>
+    <form className="drawer-body stack" onSubmit={save}>
+      <label className="field-label">Eğitim adı<input value={draft.title} onChange={e=>set('title',e.target.value)} required placeholder="Örn. ISO 17025 Farkındalık Eğitimi"/></label>
+      <div className="form-grid"><label className="field-label">Kategori<input list="training-cats" value={draft.category} onChange={e=>set('category',e.target.value)} placeholder="İSG, Kalite, Metot..."/>
+        <datalist id="training-cats"><option>İSG</option><option>Kalite</option><option>Metot</option><option>Cihaz</option><option>Oryantasyon</option></datalist></label>
+        <label className="field-label">Durum<select value={draft.status} onChange={e=>set('status',e.target.value)}><option value="draft">Taslak (personel görmez)</option><option value="published">Yayında</option><option value="archived">Arşiv</option></select></label></div>
+      <label className="field-label">Kimler görebilir<select value={draft.audience} onChange={e=>set('audience',e.target.value)}><option value="assigned">Sadece atanan personel</option><option value="all">Tüm personel</option></select></label>
+      <label className="field-label">Kısa açıklama<textarea rows={2} value={draft.description} onChange={e=>set('description',e.target.value)}/></label>
+      <label className="field-label">Eğitim metni <small>İsteğe bağlı · "# " başlık, "- " madde işareti</small><textarea rows={10} value={draft.body} onChange={e=>set('body',e.target.value)} placeholder={'# Amaç\nBu eğitimin amacı...\n\n- Madde 1\n- Madde 2'}/></label>
+      <div className="editor-subtitle"><h3>Video, slayt ve dosyalar</h3>
+        <p>Video: MP4/WebM · Slayt: PowerPoint'i <b>PDF olarak kaydedip</b> yükleyin (veya slaytları PNG/JPG olarak) · Diğer: PPTX, DOCX, XLSX indirilebilir dosya olarak eklenir.</p></div>
+      {training?<>
+        <label className="upload-zone" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();upload([...e.dataTransfer.files]);}}>
+          <Upload size={22}/><span><strong>Dosya seç</strong> veya buraya sürükle</span>
+          <input type="file" multiple accept=".pdf,.mp4,.m4v,.webm,.mp3,.png,.jpg,.jpeg,.webp,.pptx,.ppt,.docx,.xlsx" onChange={e=>{upload([...e.target.files]);e.target.value='';}}/></label>
+        {uploads.map(u=><div key={u.key} className="file-row uploading"><Upload size={15}/><span>{u.name}</span><div className="tiny-progress"><i style={{width:u.pct+'%'}}/></div><small>%{u.pct}</small></div>)}
+        {files.map((f,i)=>{const I=KIND_ICON[f.kind]||FileText;return <div key={f.id} className="file-row"><I size={15}/><span>{f.name}</span><small>{KIND_LABEL[f.kind]} · {fileSize(f.size)}</small>
+          <button type="button" className="icon-button small" onClick={()=>move(i,-1)} disabled={i===0} aria-label="Yukarı"><ArrowUp size={14}/></button>
+          <button type="button" className="icon-button small" onClick={()=>move(i,1)} disabled={i===files.length-1} aria-label="Aşağı"><ArrowDown size={14}/></button>
+          <button type="button" className="icon-button small danger" onClick={()=>remove(f)} aria-label="Sil"><Trash2 size={14}/></button></div>;})}
+      </>:<p className="hint-text">Dosya yüklemek için önce eğitimi kaydedin.</p>}
+      <div className="drawer-footer"><button type="button" className="btn btn-outline" onClick={onClose}>Kapat</button>
+        <button className="btn btn-primary" disabled={busy}><Save size={16}/>{busy?'Kaydediliyor...':training?'Kaydet':'Oluştur ve devam et'}</button></div>
+    </form></div></Overlay>;
+}
+
+// ---------------- Sınav düzenleyici ----------------
+const blankQuestion=()=>({id:Math.random().toString(36).slice(2,10),text:'',options:['',''],correct:0});
+function ExamEditor({training,onClose,onSaved,notify}){
+  const e=training.exam;
+  const [s,setS]=useState({title:e?.title||training.title+' sınavı',passScore:e?.passScore??70,timeLimitMin:e?.timeLimitMin??0,
+    maxAttempts:e?.maxAttempts??3,requireCompletion:e?.requireCompletion??true,shuffle:e?.shuffle??true,showAnswers:e?.showAnswers??false,active:e?.active??true});
+  const [qs,setQs]=useState(e?.questions?.length?structuredClone(e.questions):[blankQuestion()]);
+  const [busy,setBusy]=useState(false);
+  const setQ=(i,patch)=>setQs(list=>list.map((q,j)=>j===i?{...q,...patch}:q));
+  const save=async ev=>{
+    ev.preventDefault();setBusy(true);
+    try{await api('/trainings/'+training.id+'/exam',{method:'PUT',body:{...s,questions:qs}});notify('Sınav kaydedildi.');onSaved();}
+    catch(err){notify(err.message,true);}finally{setBusy(false);}
+  };
+  const num=(k,v)=>setS({...s,[k]:v===''?'':Math.max(0,parseInt(v,10)||0)});
+  return <Overlay onClose={onClose}><div className="drawer drawer-wide"><div className="drawer-head"><div><span className="eyebrow">SINAV HAZIRLAMA</span><h2>{training.title}</h2></div>
+    <button className="icon-button" onClick={onClose} aria-label="Kapat"><X size={20}/></button></div>
+    <form className="drawer-body stack" onSubmit={save}>
+      <label className="field-label">Sınav adı<input value={s.title} onChange={ev=>setS({...s,title:ev.target.value})}/></label>
+      <div className="form-grid three"><label className="field-label">Geçme notu (0-100)<input type="number" min={1} max={100} value={s.passScore} onChange={ev=>num('passScore',ev.target.value)}/></label>
+        <label className="field-label">Süre (dk) <small>0 = sınırsız</small><input type="number" min={0} max={600} value={s.timeLimitMin} onChange={ev=>num('timeLimitMin',ev.target.value)}/></label>
+        <label className="field-label">Deneme hakkı <small>0 = sınırsız</small><input type="number" min={0} max={50} value={s.maxAttempts} onChange={ev=>num('maxAttempts',ev.target.value)}/></label></div>
+      <div className="toggle-list">
+        {[['requireCompletion','Sınava girmeden önce eğitim tamamlanmalı'],['shuffle','Soru ve şık sırasını karıştır'],['showAnswers','Sınav sonrası doğru cevapları personele göster'],['active','Sınav aktif']].map(([k,l])=>
+          <label key={k} className={'check-row '+(s[k]?'checked':'')}><input type="checkbox" checked={!!s[k]} onChange={ev=>setS({...s,[k]:ev.target.checked})}/><span className="custom-check"><CheckCircle2 size={13}/></span><span>{l}</span></label>)}
+      </div>
+      {e&&<p className="hint-text"><TriangleAlert size={14}/> Kaydedilen değişiklikler yalnızca yeni denemelere uygulanır; geçmiş sonuçlar korunur.</p>}
+      <div className="editor-subtitle"><h3>Sorular ({qs.length})</h3><p>Her soru için doğru şıkkı soldaki daireden işaretleyin.</p></div>
+      {qs.map((q,i)=><div className="question-editor" key={q.id}>
+        <div className="question-editor-head"><span className="eyebrow">SORU {i+1}</span>
+          <button type="button" className="icon-button small danger" disabled={qs.length===1} onClick={()=>setQs(qs.filter((_,j)=>j!==i))} aria-label="Soruyu sil"><Trash2 size={14}/></button></div>
+        <textarea rows={2} value={q.text} onChange={ev=>setQ(i,{text:ev.target.value})} placeholder="Soru metni" required/>
+        {q.options.map((o,k)=><div className="option-editor" key={k}>
+          <input type="radio" name={'c-'+q.id} checked={q.correct===k} onChange={()=>setQ(i,{correct:k})} aria-label="Doğru cevap"/>
+          <input value={o} onChange={ev=>setQ(i,{options:q.options.map((x,m)=>m===k?ev.target.value:x)})} placeholder={'Şık '+String.fromCharCode(65+k)} required/>
+          <button type="button" className="icon-button small" disabled={q.options.length<=2} onClick={()=>setQ(i,{options:q.options.filter((_,m)=>m!==k),correct:q.correct===k?0:q.correct>k?q.correct-1:q.correct})} aria-label="Şıkkı sil"><X size={14}/></button></div>)}
+        {q.options.length<8&&<button type="button" className="text-button" onClick={()=>setQ(i,{options:[...q.options,'']})}><Plus size={13}/> Şık ekle</button>}
+      </div>)}
+      <div className="row-gap"><button type="button" className="btn btn-outline btn-small" onClick={()=>setQs([...qs,blankQuestion()])}><Plus size={14}/> Soru ekle</button>
+        <button type="button" className="btn btn-outline btn-small" onClick={()=>setQs([...qs,{...blankQuestion(),options:['Doğru','Yanlış']}])}><Plus size={14}/> Doğru / Yanlış sorusu</button></div>
+      <div className="drawer-footer"><button type="button" className="btn btn-outline" onClick={onClose}>Vazgeç</button><button className="btn btn-primary" disabled={busy}><Save size={16}/> Sınavı kaydet</button></div>
+    </form></div></Overlay>;
+}
+
+// ---------------- Personel atama ----------------
+function AssignModal({training,onClose,onSaved,notify}){
+  const [users,setUsers]=useState(null);
+  const [map,setMap]=useState(()=>new Map((training.assignments||[]).map(a=>[a.userId,a.dueDate||''])));
+  const [q,setQ]=useState('');const [dept,setDept]=useState('');const [due,setDue]=useState('');
+  const [busy,setBusy]=useState(false);
+  useEffect(()=>{api('/users').then(r=>setUsers(r.users.filter(u=>u.active))).catch(e=>notify(e.message,true));},[]);
+  const depts=[...new Set((users||[]).map(u=>u.department).filter(Boolean))].sort();
+  const shown=(users||[]).filter(u=>(!dept||u.department===dept)&&(u.fullName+' '+u.username+' '+u.employeeNo).toLocaleLowerCase('tr-TR').includes(q.toLocaleLowerCase('tr-TR')));
+  const toggle=u=>setMap(m=>{const n=new Map(m);n.has(u.id)?n.delete(u.id):n.set(u.id,due);return n;});
+  const all=()=>setMap(m=>{const n=new Map(m);const every=shown.every(u=>n.has(u.id));shown.forEach(u=>every?n.delete(u.id):n.set(u.id,n.get(u.id)??due));return n;});
+  const applyDue=()=>setMap(m=>new Map([...m].map(([k])=>[k,due])));
+  const save=async()=>{
+    setBusy(true);
+    try{await api('/trainings/'+training.id+'/assignments',{method:'PUT',body:{assignments:[...map].map(([userId,dueDate])=>({userId,dueDate:dueDate||null}))}});
+      notify(map.size+' personel atandı.');onSaved();}catch(e){notify(e.message,true);}finally{setBusy(false);}
+  };
+  return <Overlay onClose={onClose}><div className="modal modal-wide"><div className="modal-head"><span className="modal-symbol"><UserCheck size={23}/></span><button className="icon-button" onClick={onClose}><X size={20}/></button></div>
+    <h2>Personel ata</h2><p className="muted">{training.title} · Seçilen personel eğitimi "Eğitimlerim" ekranında görür. Seçimi kaldırılan personelin geçmiş kayıtları silinmez.</p>
+    <div className="assign-tools"><div className="search-field"><Search size={16}/><input placeholder="Ad, kullanıcı adı, sicil no" value={q} onChange={e=>setQ(e.target.value)}/></div>
+      {depts.length>0&&<select className="plain-select" value={dept} onChange={e=>setDept(e.target.value)}><option value="">Tüm departmanlar</option>{depts.map(d=><option key={d}>{d}</option>)}</select>}</div>
+    <div className="assign-tools"><label className="inline-label">Son tarih<input type="date" value={due} onChange={e=>setDue(e.target.value)}/></label>
+      <button className="mini-button" onClick={applyDue} disabled={!map.size}>Seçilenlerin tümüne uygula</button>
+      <button className="mini-button" onClick={all}>Listedekileri seç / bırak</button></div>
+    <div className="assign-list">{users===null?<div className="spinner center-spinner"/>:shown.map(u=><label key={u.id} className={'check-row '+(map.has(u.id)?'checked':'')}>
+      <input type="checkbox" checked={map.has(u.id)} onChange={()=>toggle(u)}/><span className="custom-check"><CheckCircle2 size={13}/></span>
+      <span className="assign-name"><strong>{u.fullName}</strong><small>{[u.employeeNo,u.department,roleLabel(u.role)].filter(Boolean).join(' · ')}</small></span>
+      {map.has(u.id)&&<input type="date" className="row-date" value={map.get(u.id)||''} onClick={e=>e.stopPropagation()} onChange={e=>{const v=e.target.value;setMap(m=>new Map(m).set(u.id,v));}}/>}
+    </label>)}</div>
+    <div className="form-actions"><span className="hint-text">{map.size} kişi seçili</span><button className="btn btn-outline" onClick={onClose}>Vazgeç</button><button className="btn btn-primary" disabled={busy} onClick={save}>Atamayı kaydet</button></div>
+  </div></Overlay>;
+}
+
+// ---------------- Raporlar ----------------
+function ReportTable({rows,columns,onRow,empty='Kayıt yok.'}){
+  if(!rows.length)return <p className="muted table-empty">{empty}</p>;
+  return <div className="table-wrap"><table className="data-table"><thead><tr>{columns.map(c=><th key={c.label}>{c.label}</th>)}</tr></thead>
+    <tbody>{rows.map((r,i)=><tr key={r.id||r.userId+':'+r.trainingId||i} onClick={onRow?()=>onRow(r):undefined} className={onRow?'clickable':''}>{columns.map(c=><td key={c.label} data-label={c.label}>{c.render(r)}</td>)}</tr>)}</tbody></table></div>;
+}
+const examCell=r=>!r.hasExam?'—':r.examPassed?<Pill tone="green">Geçti · {r.bestScore}</Pill>:r.attemptCount?<Pill tone="red">Kaldı · {r.bestScore}</Pill>:<Pill>Girmedi</Pill>;
+function TrainingReport({id,notify}){
+  const [data,setData]=useState(null);
+  useEffect(()=>{api('/reports/trainings/'+id).then(setData).catch(e=>notify(e.message,true));},[id]);
+  if(!data)return <div className="spinner center-spinner"/>;
+  const done=data.rows.filter(r=>r.status==='completed').length;
+  return <section className="panel"><div className="panel-header"><div><span className="eyebrow">KATILIM</span><h2>{done} / {data.rows.length} personel tamamladı</h2></div></div>
+    <ReportTable rows={data.rows} empty="Henüz atama veya görüntüleme yok." columns={[
+      {label:'Personel',render:r=><><strong>{r.fullName}</strong><small className="cell-sub">{[r.employeeNo,r.department].filter(Boolean).join(' · ')}</small></>},
+      {label:'Durum',render:r=><StatusPill status={r.status} overdue={r.overdue}/>},
+      {label:'Son tarih',render:r=>niceDate(r.dueDate)},
+      {label:'Görüntüleme',render:r=>r.viewCount},
+      {label:'Süre',render:r=>duration(r.secondsSpent)},
+      {label:'Son erişim',render:r=>niceDateTime(r.lastViewedAt)},
+      {label:'Sınav',render:examCell}]}/></section>;
+}
+export function ReportsPage({notify}){
+  const [list,setList]=useState(null);
+  const [q,setQ]=useState('');const [dept,setDept]=useState('');
+  const [selected,setSelected]=useState(null);
+  useEffect(()=>{api('/reports/employees').then(r=>setList(r.employees)).catch(e=>notify(e.message,true));},[]);
+  if(selected)return <EmployeeReport id={selected} notify={notify} onBack={()=>setSelected(null)}/>;
+  const people=(list||[]).filter(u=>u.active&&u.role!=='admin');
+  const depts=[...new Set(people.map(u=>u.department).filter(Boolean))].sort();
+  const shown=people.filter(u=>(!dept||u.department===dept)&&(u.fullName+' '+u.username+' '+u.employeeNo+' '+u.department).toLocaleLowerCase('tr-TR').includes(q.toLocaleLowerCase('tr-TR')));
+  const sum=k=>people.reduce((n,u)=>n+u[k],0);
+  const totalAssigned=sum('assigned');
+  const scored=people.filter(u=>u.averageScore!==null);
+  return <>
+    <SectionHeading kicker="KALİTE · PERSONEL YETKİNLİĞİ" title="Eğitim Raporları" description="Personelin eğitim durumu, izleme süreleri ve sınav sonuçları."
+      action={<a className="btn btn-outline" href={base+'/reports/export.csv'}><Download size={16}/> Excel (CSV) indir</a>}/>
+    <div className="stats-grid four">
+      <div className="stat-card"><div className="stat-icon blue"><Users size={21}/></div><span>Personel</span><strong>{people.length}</strong><small>Aktif hesap</small></div>
+      <div className="stat-card"><div className="stat-icon green"><CheckCircle2 size={21}/></div><span>Tamamlanma</span><strong>{totalAssigned?Math.round(sum('completed')/Math.max(1,sum('completed')+sum('inProgress')+sum('notStarted'))*100)+'%':'—'}</strong><small>{sum('completed')} tamamlanan eğitim</small></div>
+      <div className="stat-card"><div className="stat-icon lilac"><Clock3 size={21}/></div><span>Geciken</span><strong>{sum('overdue')}</strong><small>Son tarihi geçmiş atama</small></div>
+      <div className="stat-card"><div className="stat-icon blue"><Award size={21}/></div><span>Ortalama puan</span><strong>{scored.length?Math.round(scored.reduce((n,u)=>n+u.averageScore,0)/scored.length):'—'}</strong><small>{sum('examsPassed')} geçti · {sum('examsFailed')} kaldı</small></div>
+    </div>
+    <div className="filter-bar training-filter"><div className="search-field"><Search size={18}/><input placeholder="Personel adı, sicil no, departman ara..." value={q} onChange={e=>setQ(e.target.value)}/></div>
+      {depts.length>0&&<select className="plain-select" value={dept} onChange={e=>setDept(e.target.value)}><option value="">Tüm departmanlar</option>{depts.map(d=><option key={d}>{d}</option>)}</select>}</div>
+    <section className="panel">{list===null?<div className="spinner center-spinner"/>:<ReportTable rows={shown} onRow={u=>setSelected(u.id)} empty="Personel bulunamadı." columns={[
+      {label:'Personel',render:u=><><strong>{u.fullName}</strong><small className="cell-sub">{[u.employeeNo,u.department,roleLabel(u.role)].filter(Boolean).join(' · ')}</small></>},
+      {label:'Atanan',render:u=>u.assigned},
+      {label:'Tamamlanan',render:u=><span className="progress-cell"><span>{u.completed}</span><span className="tiny-progress"><i style={{width:(u.completed+u.inProgress+u.notStarted?u.completed/(u.completed+u.inProgress+u.notStarted)*100:0)+'%'}}/></span></span>},
+      {label:'Bekleyen',render:u=>u.inProgress+u.notStarted},
+      {label:'Geciken',render:u=>u.overdue?<Pill tone="red">{u.overdue}</Pill>:'0'},
+      {label:'Sınav',render:u=>u.examsPassed+u.examsFailed?<>{u.examsPassed} geçti{u.examsFailed?' · '+u.examsFailed+' kaldı':''}</>:'—'},
+      {label:'Ort. puan',render:u=>u.averageScore??'—'},
+      {label:'Toplam süre',render:u=>duration(u.secondsSpent)},
+      {label:'Son aktivite',render:u=>niceDateTime(u.lastActivity)},
+      {label:'',render:()=><ChevronRight size={16}/>}]}/>}</section>
+  </>;
+}
+function EmployeeReport({id,notify,onBack}){
+  const [data,setData]=useState(null);const [attempt,setAttempt]=useState(null);
+  useEffect(()=>{api('/reports/employees/'+id).then(setData).catch(e=>notify(e.message,true));},[id]);
+  if(!data)return <div className="spinner center-spinner"/>;
+  const e=data.employee;
+  const openAttempt=async a=>{try{setAttempt((await api('/attempts/'+a.id)).attempt);}catch(err){notify(err.message,true);}};
+  return <div className="detail-page"><button className="back-link" onClick={onBack}><ArrowLeft size={16}/> Personel listesine dön</button>
+    <div className="detail-hero"><div><span className="eyebrow">PERSONEL EĞİTİM KARTI</span><h1>{e.fullName}</h1>
+      <p>@{e.username}{e.employeeNo&&' · Sicil '+e.employeeNo}{e.department&&' · '+e.department}</p>
+      <div className="inline-tags"><Pill tone="blue">{roleLabel(e.role)}</Pill><Pill tone={e.active?'green':'neutral'}>{e.active?'Aktif':'Pasif'}</Pill></div></div>
+      <button className="btn btn-outline" onClick={()=>window.print()}><FileText size={16}/> Yazdır / PDF</button></div>
+    <section className="panel stack-gap"><div className="panel-header"><div><span className="eyebrow">EĞİTİMLER</span><h2>Atanan ve görüntülenen eğitimler</h2></div></div>
+      <ReportTable rows={data.trainings} empty="Bu personele atanmış eğitim yok." columns={[
+        {label:'Eğitim',render:r=><><strong>{r.title}</strong><small className="cell-sub">{r.category}{!r.assigned&&' · atanmamış, kendisi açtı'}</small></>},
+        {label:'Durum',render:r=><StatusPill status={r.status} overdue={r.overdue}/>},
+        {label:'Son tarih',render:r=>niceDate(r.dueDate)},
+        {label:'Görüntüleme',render:r=>r.viewCount},
+        {label:'Süre',render:r=>duration(r.secondsSpent)},
+        {label:'İlk / son erişim',render:r=><>{niceDate(r.firstViewedAt)}<small className="cell-sub">{niceDateTime(r.lastViewedAt)}</small></>},
+        {label:'Tamamlama',render:r=>niceDateTime(r.completedAt)},
+        {label:'Sınav',render:examCell}]}/></section>
+    <section className="panel"><div className="panel-header"><div><span className="eyebrow">SINAVLAR</span><h2>Sınav denemeleri</h2></div></div>
+      <ReportTable rows={data.attempts} onRow={openAttempt} empty="Sınav denemesi yok." columns={[
+        {label:'Eğitim',render:a=>a.trainingTitle},
+        {label:'Başlama',render:a=>niceDateTime(a.startedAt)},
+        {label:'Gönderme',render:a=>a.submittedAt?niceDateTime(a.submittedAt):<Pill tone="amber">Devam ediyor</Pill>},
+        {label:'Doğru',render:a=>a.submittedAt?a.correctCount+' / '+a.total:'—'},
+        {label:'Puan',render:a=>a.submittedAt?<Pill tone={a.passed?'green':'red'}>{a.score} · {a.passed?'Geçti':'Kaldı'}</Pill>:'—'},
+        {label:'',render:()=><span className="text-button">Cevaplar <ChevronRight size={14}/></span>}]}/></section>
+    {attempt&&<Overlay onClose={()=>setAttempt(null)}><div className="drawer drawer-wide"><div className="drawer-head"><div><span className="eyebrow">SINAV CEVAPLARI</span><h2>{e.fullName}</h2></div>
+      <button className="icon-button" onClick={()=>setAttempt(null)}><X size={20}/></button></div>
+      <div className="drawer-body">{attempt.submittedAt?<ExamResult attempt={attempt} inline/>:<p className="muted">Bu deneme henüz gönderilmedi.</p>}</div></div></Overlay>}
+  </div>;
+}

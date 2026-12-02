@@ -23,6 +23,18 @@ try{
     if(result!=='ok')throw new Error('Yedek bütünlük kontrolü başarısız: '+String(result));
   } finally {check.close();}
   console.log('SQLite güvenli yedek oluşturuldu: '+target);
+  // Eğitim dosyaları (video/PDF/görsel) değişmez adlarla saklanır; yalnızca yeni dosyalar kopyalanır.
+  const uploads=path.resolve(process.env.UPLOAD_DIR||path.join(path.dirname(source),'uploads'));
+  if(fs.existsSync(uploads)){
+    const out=path.join(folder,'uploads');
+    fs.mkdirSync(out,{recursive:true,mode:0o700});
+    let copied=0;
+    for(const name of fs.readdirSync(uploads)){
+      const to=path.join(out,name);
+      if(!fs.existsSync(to)){fs.copyFileSync(path.join(uploads,name),to);copied++;}
+    }
+    console.log('Eğitim dosyaları yedeklendi: '+copied+' yeni dosya → '+out);
+  }
 }catch(error){
   try{fs.rmSync(target,{force:true});}catch{}
   console.error('Yedekleme başarısız:',error.message);

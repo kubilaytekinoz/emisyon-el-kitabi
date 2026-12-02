@@ -1,6 +1,6 @@
 # BU DOSYA TAM BIR NGINX SERVER BLOĞU DEGILDIR.
 # Mevcut /kopru sitesini sunan HTTPS "server { ... }" BLOĞUNUN ICINE
-# SADECE asagidaki IKI LOCATION eklenir.
+# SADECE asagidaki UC LOCATION eklenir.
 #
 # ONCE mevcut Nginx yapilandirmasini yedekleyin.
 # Mevcut /kopru location, proxy_pass, upstream veya root ayarlarina DOKUNMAYIN.
@@ -23,6 +23,21 @@ location ^~ /rehber/ {
     proxy_set_header X-Forwarded-Host $host;
     proxy_read_timeout 60s;
     client_max_body_size 1m;
+}
+# Egitim dosyasi yukleme (video, PDF slayt). Sadece bu yol buyuk govde kabul eder;
+# uygulama ayrica MAX_UPLOAD_MB (varsayilan 1024) ve kalite/yonetici yetkisi kontrol eder.
+location ~ ^/rehber/api/trainings/[^/]+/files$ {
+    proxy_pass http://127.0.0.1:4100;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    client_max_body_size 1100m;
+    proxy_request_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
 }
 # Kontrol: sudo nginx -t
 # Basariliysa: sudo systemctl reload nginx

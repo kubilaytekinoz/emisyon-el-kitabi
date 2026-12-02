@@ -24,6 +24,23 @@ LABCORE Node servisi sadece localhost `127.0.0.1:4100` dinler. Ortak Nginx HTTPS
 - Temel audit kayıtları, yöntem sürüm çakışması kontrolü, mobil panel.
 - SQLite güvenli çevrimiçi yedekleme.
 
+## Eğitim ve sınav modülü
+
+Şirket içi online eğitim platformu LABCORE'a entegredir; aynı kullanıcı adı/şifre ile girilir.
+
+| Rol | Yapabilecekleri |
+| --- | --- |
+| **Personel** | "Eğitimlerim": atanan eğitimleri izler/okur, tamamlar, eğitim sonu sınavına girer, kendi sonuçlarını görür. |
+| **Kalite sorumlusu** (`quality`) | Eğitim oluşturur (metin, video, PDF slayt, görsel slayt, ek dosya), sınav hazırlar, personele son tarihli atar, eğitim arar, personel bazında rapor ve sınav cevaplarını görür, CSV (Excel) indirir. Kullanıcı hesabı açamaz. |
+| **Yönetici** (`admin`) | Kalite yetkilerine ek olarak kullanıcı oluşturur, şifre/rol/sicil/departman yönetir. |
+
+- **İçerik türleri:** metin (`# başlık`, `- madde`), MP4/WebM video, PDF (PowerPoint → *Farklı kaydet → PDF* ile slayt), PNG/JPG slayt görselleri (oklarla gezilen slayt gösterisi), MP3, PPTX/DOCX/XLSX indirme dosyası.
+- **Takip:** görüntüleme sayısı, sekme açıkken geçirilen süre, ilk/son erişim, tamamlama tarihi. Video içeren eğitim ancak videolar (ileri sarılmadan) %90 izlendiğinde tamamlanabilir.
+- **Sınav:** çoktan seçmeli ve doğru/yanlış sorular, geçme notu, süre sınırı (süre dolunca otomatik gönderim), deneme hakkı, soru/şık karıştırma, "önce eğitimi tamamla" kuralı. Doğru cevaplar personele gönderilmez; puanlama sunucuda yapılır. Cevaplar ara kaydedilir, bağlantı koparsa kaybolmaz. Sınav sorusu değişse de geçmiş denemeler o anki sorularla saklanır.
+- **Raporlar:** personel listesi (atanan/tamamlanan/geciken, ortalama puan, toplam süre), personel eğitim kartı (yazdır/PDF), eğitim bazında katılım, tüm verinin CSV dışa aktarımı. Tüm işlemler audit kaydına yazılır.
+- **Dosyalar** web kökü dışında `UPLOAD_DIR` (varsayılan `/var/lib/labcore/uploads`) altında tutulur ve yalnızca oturum açmış, eğitimi görme yetkisi olan kullanıcıya sunulur. Büyük video yüklemesi için Nginx örneğindeki yükleme `location` bloğu eklenmelidir. `npm run backup` eğitim dosyalarını da yedekler.
+- Eski kurulumlarda kullanıcı tablosu ilk açılışta otomatik olarak `quality` rolü ve sicil/departman alanlarıyla güncellenir (veriler korunur). Yine de güncelleme öncesi yedek alın.
+
 ## Kurulum
 
 **[Mevcut Köprü sunucusuna /rehber kurulumu](docs/LINUX_KURULUM.md)**
@@ -50,7 +67,7 @@ Node.js 20+ gereklidir.
 - `npm run dev`: Vite frontend + API
 - `npm run build`: /rehber/ kök URL'li React dağıtımı
 - `npm start`: ayrı LABCORE servisi
-- `npm test`: API ve SQLite iş akışı testleri
+- `npm test`: API, SQLite, eğitim/sınav iş akışı testleri
 - `npm run backup`: SQLite çevrimiçi yedek
 
 ## Teknik sınırlar

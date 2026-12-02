@@ -39,9 +39,44 @@ export function sessionFromDb(row){
   return row&&{...row,checks:parseJson(row.checks,{}),
     method_snapshot:parseJson(row.method_snapshot,{phases:[]})};
 }
+// Roller: admin (her şey), quality (eğitim/sınav yönetimi ve raporlar), personnel (çalışan).
+export const ROLES=['admin','quality','personnel'];
+const USERS_TABLE="CREATE TABLE IF NOT EXISTS users_new (id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,full_name TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('admin','quality','personnel')),active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),created_at TEXT NOT NULL,employee_no TEXT NOT NULL DEFAULT '',department TEXT NOT NULL DEFAULT '')";
+// Eski kurulumlarda users tablosu 'quality' rolünü ve sicil/departman alanlarını içermez.
+// SQLite CHECK kısıtı değiştirilemediği için tablo güvenli şekilde yeniden oluşturulur.
+function migrateUsers(){
+  const sql=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get()?.sql||'';
+  if(sql.includes("'quality'"))return;
+  db.pragma('foreign_keys = OFF');
+  try{
+    db.transaction(()=>{
+      db.exec('DROP TABLE IF EXISTS users_new');
+      db.exec(USERS_TABLE);
+      db.exec('INSERT INTO users_new(id,username,full_name,password_hash,role,active,created_at) SELECT id,username,full_name,password_hash,role,active,created_at FROM users');
+      db.exec('DROP TABLE users');
+      db.exec('ALTER TABLE users_new RENAME TO users');
+      const broken=db.prepare('PRAGMA foreign_key_check').all();
+      if(broken.length)throw new Error('Kullanıcı tablosu taşıması yabancı anahtar hatası verdi.');
+    })();
+    console.log('Kullanıcı tablosu kalite rolü ve sicil alanları için güncellendi.');
+  }finally{db.pragma('foreign_keys = ON');}
+}
+function initializeTrainingTables(){
+  db.exec([
+    "CREATE TABLE IF NOT EXISTS trainings (id TEXT PRIMARY KEY,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',category TEXT NOT NULL DEFAULT '',body TEXT NOT NULL DEFAULT '',audience TEXT NOT NULL DEFAULT 'assigned' CHECK(audience IN ('all','assigned')),status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published','archived')),created_by TEXT REFERENCES users(id),created_at TEXT NOT NULL,updated_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS training_files (id TEXT PRIMARY KEY,training_id TEXT NOT NULL REFERENCES trainings(id) ON DELETE CASCADE,original_name TEXT NOT NULL,mime TEXT NOT NULL,kind TEXT NOT NULL,size INTEGER NOT NULL,sort INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS training_files_idx ON training_files(training_id,sort)",
+    "CREATE TABLE IF NOT EXISTS training_assignments (training_id TEXT NOT NULL REFERENCES trainings(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,due_date TEXT,assigned_by TEXT REFERENCES users(id),assigned_at TEXT NOT NULL,PRIMARY KEY(training_id,user_id))",
+    "CREATE INDEX IF NOT EXISTS assignments_user_idx ON training_assignments(user_id)",
+    "CREATE TABLE IF NOT EXISTS training_progress (user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,training_id TEXT NOT NULL REFERENCES trainings(id) ON DELETE CASCADE,view_count INTEGER NOT NULL DEFAULT 0,seconds_spent INTEGER NOT NULL DEFAULT 0,video_position REAL NOT NULL DEFAULT 0,first_viewed_at TEXT,last_viewed_at TEXT,completed_at TEXT,PRIMARY KEY(user_id,training_id))",
+    "CREATE TABLE IF NOT EXISTS exams (id TEXT PRIMARY KEY,training_id TEXT NOT NULL UNIQUE REFERENCES trainings(id) ON DELETE CASCADE,title TEXT NOT NULL,pass_score INTEGER NOT NULL DEFAULT 70,time_limit_min INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 0,require_completion INTEGER NOT NULL DEFAULT 1,shuffle INTEGER NOT NULL DEFAULT 1,show_answers INTEGER NOT NULL DEFAULT 0,questions TEXT NOT NULL DEFAULT '[]',active INTEGER NOT NULL DEFAULT 1,version INTEGER NOT NULL DEFAULT 1,updated_by TEXT REFERENCES users(id),updated_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS exam_attempts (id TEXT PRIMARY KEY,exam_id TEXT NOT NULL REFERENCES exams(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,exam_version INTEGER NOT NULL,questions TEXT NOT NULL,answers TEXT NOT NULL DEFAULT '{}',started_at TEXT NOT NULL,deadline_at INTEGER,submitted_at TEXT,score INTEGER,correct_count INTEGER,total INTEGER,passed INTEGER)",
+    "CREATE INDEX IF NOT EXISTS attempts_user_idx ON exam_attempts(user_id,exam_id)"
+  ].join(';')+';');
+}
 export function initializeDatabase(){
   db.exec([
-    "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE,full_name TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('admin','personnel')),active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),created_at TEXT NOT NULL)",
+    USERS_TABLE.replace('users_new','users'),
     "CREATE TABLE IF NOT EXISTS auth_sessions (token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON auth_sessions(expires_at)",
     "CREATE TABLE IF NOT EXISTS methods (id TEXT PRIMARY KEY,title TEXT NOT NULL,standard TEXT NOT NULL,category TEXT,risk TEXT,summary TEXT,critical TEXT NOT NULL DEFAULT '[]',stop TEXT NOT NULL DEFAULT '[]',phases TEXT NOT NULL DEFAULT '[]',version INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL,updated_by TEXT REFERENCES users(id))",
@@ -49,6 +84,8 @@ export function initializeDatabase(){
     "CREATE INDEX IF NOT EXISTS fields_user_updated_idx ON field_sessions(user_id,updated_at)",
     "CREATE TABLE IF NOT EXISTS audit_events (id TEXT PRIMARY KEY,actor_id TEXT REFERENCES users(id),action TEXT NOT NULL,entity TEXT NOT NULL,details TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL)"
   ].join(';')+';');
+  migrateUsers();
+  initializeTrainingTables();
 
   if(db.prepare('SELECT COUNT(*) AS n FROM users').get().n===0){
     const username=process.env.ADMIN_USERNAME?.trim().toLowerCase();
@@ -73,3 +110,7 @@ export function initializeDatabase(){
   }
   db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(Date.now());
 }
+
+// Eğitim dosyaları (video, PDF, görsel) veritabanının yanında, web kökünün dışında saklanır.
+export const uploadDir=path.resolve(process.env.UPLOAD_DIR||path.join(path.dirname(databasePath),'uploads'));
+fs.mkdirSync(uploadDir,{recursive:true,mode:0o700});
