@@ -130,14 +130,101 @@ const methods=defaultMethods.map(m=>({...m,version:1,updated_at:iso(-90)}));
     files:[],createdAt:iso(-4),updatedAt:iso(-4)});
   ['u-mehmet','u-ali','u-burak'].forEach(u=>AS('t-k01',u,5,-4,{reason:'Metot revize edildi'}));
   P('u-ali','t-k01',1,9,-3,-3,-3);}
+// ENLAB doküman listesinden (Dahili Doküman Listeleri) farklı türlerden seçilmiş dokümanlar, ilgili birim/kişilere atanmış halde.
+const enlabTargets=[];
+const docPreviews={}; // dosya id -> sayfada gösterilecek HTML
+{
+  const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const mdHtml=md=>md.split('\n\n').map(b=>b.startsWith('# ')?'<h2>'+esc(b.slice(2))+'</h2>'
+    :b.split('\n').every(l=>l.startsWith('- '))?'<ul>'+b.split('\n').map(l=>'<li>'+esc(l.slice(2))+'</li>').join('')+'</ul>':'<p>'+esc(b)+'</p>').join('');
+  const D=(id,code,rev,date,type,title,scope,description,body,extra={})=>{
+    const fid='f-'+id;
+    docPreviews[fid]='<table><tbody><tr><th>Doküman No</th><td>'+code+'</td><th>Rev.</th><td>'+rev+'</td></tr><tr><th>Türü</th><td>'+type+'</td><th>Tarih</th><td>'+date+'</td></tr><tr><th>Kapsam</th><td colspan="3">'+scope+'</td></tr></tbody></table><h1>'+esc(title)+'</h1>'+mdHtml(body);
+    trainings.push({id,title:code+' · '+title,category:type,status:'published',audience:extra.all?'all':'assigned',
+      description:type+' · Rev.'+rev+' · '+date+' · '+scope+'. '+description,body,
+      files:[{id:fid,name:code.replace(/[^\w.-]+/g,'')+'_Rev'+rev+'.docx',kind:'office',size:60000+((id.length*7919)%90000),preview:'html',url:'/files/'+fid}],
+      createdAt:iso(extra.created??-14),updatedAt:iso(extra.created??-14)});
+  };
+  D('t-tl09','TL09','13','02.11.2026','Talimat','BACADA TOZ ÖRNEKLEMESİ STANDART İŞLETME TALİMATI','Emisyon ve İmisyon',
+    'İzokinetik toz örneklemesinin saha uygulama adımları.',
+    '# Amaç\nBaca gazında partikül madde (toz) örneklemesinin izokinetik koşullarda, tekrarlanabilir şekilde yapılması.\n\n# Ölçüm öncesi\n- Baca kesiti ölçülür, örnekleme noktaları hesaplanır\n- Filtreler önceden tartılmış ve kodlanmış olmalıdır\n- Sızdırmazlık testi yapılır ve föye yazılır\n\n# Ölçüm sırasında\n- İzokinetik oran %95–115 aralığında tutulur\n- Her noktada eşit süre örnekleme yapılır\n\n# Ölçüm sonrası\nFiltreler kapalı kapta laboratuvara teslim edilir, FR45 Emisyon Ölçüm Kayıtları Formu aynı gün doldurulur.',{created:-25});
+  D('t-tl65','TL65','10','02.11.2026','Talimat','HAVUZ SULARINDAN NUMUNE ALMA VE SAKLAMA STANDART İŞLETME TALİMATI','Havuz Suyu',
+    'Havuz suyu numunesinin alınması, korunması ve laboratuvara taşınması.',
+    '# Numune alma\n- Numune havuz yüzeyinin 30 cm altından, giriş ağızlarından uzak noktadan alınır\n- Mikrobiyoloji için steril, tiyosülfatlı şişe kullanılır\n- Serbest klor ve pH yerinde ölçülür\n\n# Saklama ve taşıma\n- Numuneler 2–8 °C soğuk zincirde taşınır\n- Mikrobiyolojik numuneler en geç 24 saat içinde analize alınır\n\n# Kayıt\nFR107 Havuz Suyu Numune Alma Tutanağı eksiksiz doldurulur ve müşteriye imzalatılır.',{created:-18});
+  D('t-tl326','TL326','00','16.11.2026','Talimat','SHİMADZU UV-1900İ UV SPEKTROFOTOMETRE KULLANMA VE BAKIM TALİMATI','Genel',
+    'Yeni gelen spektrofotometrenin kullanım ve bakım kuralları.',
+    '# Kullanım\n- Cihaz açıldıktan sonra en az 30 dakika ısınma beklenir\n- Her seride kör (blank) ile sıfırlama yapılır\n- Küvetler parmak izi bırakmadan, buzlu yüzünden tutulur\n\n# Günlük kontrol\n- Dalga boyu doğrulaması kontrol standardı ile yapılır\n- Sonuç kabul aralığı dışındaysa cihaz kullanılmaz, kaliteye bildirilir\n\n# Bakım\nKüvet bölmesi her gün, lamba saati ayda bir kontrol edilir ve cihaz kartına işlenir.',{created:-6});
+  D('t-pr78','PR.7.8','00','12.01.2026','Prosedür','SONUÇLARIN RAPORLANMASI PROSEDÜRÜ','Kalite',
+    'Deney raporlarının hazırlanması, kontrolü ve onayı.',
+    '# Kapsam\nTüm deney ve ölçüm raporlarının hazırlanmasından müşteriye gönderilmesine kadar olan süreç.\n\n# Rapor içeriği\n- Rapor numarası, müşteri ve numune bilgileri\n- Kullanılan metot ve varsa sapmalar\n- Ölçüm belirsizliği (gerektiğinde)\n- Onaylayan yetkili personelin adı ve imzası\n\n# Kontrol\nHer rapor FR28 Rapor Kontrol Formu ile ikinci bir kişi tarafından kontrol edilir. Revize raporlar yeni numarayla yayımlanır, eski rapora atıf yapılır.',{created:-30});
+  D('t-pr710','PR.7.10','00','12.01.2026','Prosedür','UYGUN OLMAYAN İŞ PROSEDÜRÜ','Kalite',
+    'Tüm personel için: uygunsuzluk görüldüğünde ne yapılır?',
+    '# Uygun olmayan iş nedir?\nMetoda, müşteri şartına veya yönetim sistemine uymayan her türlü laboratuvar ya da saha faaliyeti.\n\n# Ne yapılır?\n- İş durdurulur, gerekirse rapor yayımı bekletilir\n- FR24 Uygun Olmayan İş / Düzeltici Faaliyet Formu açılır\n- Teknik müdür ve kalite yöneticisi bilgilendirilir\n\n# Değerlendirme\nEtkinin büyüklüğü değerlendirilir; gerekiyorsa müşteri bilgilendirilir ve düzeltici faaliyet (PR.8.7) başlatılır.',{created:-35,all:true});
+  D('t-fr142','FR142','04','05.01.2026','Form','TARAFSIZLIK VE GİZLİLİK BEYANI (PERSONEL)','2 Kapsam',
+    'Yıllık yenilenen personel beyanı: okunup onaylanır.',
+    '# Beyan\nLaboratuvarda yürüttüğüm tüm faaliyetlerde tarafsız davranacağımı, ticari, mali veya başka baskılardan etkilenmeyeceğimi beyan ederim.\n\n# Gizlilik\n- Müşteriye ait bilgi ve sonuçlar yalnızca yetkili kişilerle paylaşılır\n- Laboratuvardan ayrıldıktan sonra da gizlilik yükümlülüğü sürer\n\n# Çıkar çatışması\nTarafsızlığı etkileyebilecek her türlü ilişki kalite yöneticisine yazılı bildirilir.',{created:-40,all:true});
+  D('t-gt10','GT10','05','29.07.2025','Görev Tanımları','NUMUNE ALMA SORUMLUSU GÖREV TANIMI','7 Kapsam',
+    'Numune alma ekibinin yetki ve sorumlulukları.',
+    '# Görevin amacı\nMüşteri tesislerinde numunenin metoda uygun alınması, korunması ve laboratuvara güvenle ulaştırılması.\n\n# Sorumluluklar\n- Numune alma planına uymak, sapmaları kayıt altına almak\n- Saha cihazlarının kontrol ve kalibrasyon durumunu teslim almadan önce kontrol etmek\n- Numune alma tutanaklarını eksiksiz doldurmak\n\n# Yetkiler\nGüvenli olmayan koşullarda numune almayı durdurmak ve teknik müdüre bildirmek.',{created:-28});
+  D('t-gt1101','GT11-01','01','29.07.2025','Görev Tanımları','RAPORLAMA PERSONELİ GÖREV TANIMI','2 Kapsam',
+    'Raporlama biriminin görev ve sorumlulukları.',
+    '# Görevin amacı\nAnaliz ve ölçüm sonuçlarının doğru, eksiksiz ve zamanında rapora dönüştürülmesi.\n\n# Sorumluluklar\n- Ham verileri sisteme aktarmak ve hesaplamaları kontrol etmek\n- Raporu PR.7.8 Sonuçların Raporlanması Prosedürüne göre hazırlamak\n- Rapor listesini (LT09) güncel tutmak',{created:-22});
+  D('t-kmvo14','KMVÖ14','09','24.07.2024','Metod Validasyon ve Ölçüm Belirsizliği Raporları','SU, ATIKSU, DENİZSUYU VE HAVUZSULARINDA pH TAYİNİ METOD VERİFİKASYON VE ÖLÇÜM BELİRSİZLİĞİ','7 Kapsam',
+    'pH metodunun doğrulama çalışması ve belirsizlik bütçesi.',
+    '# Doğrulama parametreleri\n- Tekrarlanabilirlik: aynı numunede 10 tekrar ölçüm\n- Tekrar üretilebilirlik: farklı analist ve farklı günlerde ölçüm\n- Doğruluk: sertifikalı tampon çözeltilerle geri kazanım\n\n# Belirsizlik kaynakları\n- Tampon çözelti sertifika belirsizliği\n- Sıcaklık etkisi\n- Cihaz çözünürlüğü ve tekrarlanabilirlik\n\n# Sonuç\nGenişletilmiş belirsizlik (k=2) rapora eklenir; analistler sonuç değerlendirmede bu değeri kullanır.',{created:-16});
+  D('t-fr45','FR45','12','23.11.2026','Form','EMİSYON ÖLÇÜM KAYITLARI FORMU','Emisyon ve İmisyon',
+    'Revize edilen form: yeni alanlar ve doldurma kuralları.',
+    '# Neler değişti? (Rev.12)\n- Sızdırmazlık testi sonucu için ayrı alan eklendi\n- İzokinetik oran her nokta için ayrı yazılır\n- Ortam sıcaklığı ve basıncı zorunlu alan oldu\n\n# Doldurma kuralları\n- Form sahada, ölçüm sırasında doldurulur; sonradan tamamlanmaz\n- Silinti yapılmaz; hatalı kayıt tek çizgiyle çizilip paraf atılır',{created:-5});
+  // Atamalar: birim kuralı + o birimdeki kişiler (son tarih ve atama günü, bugüne göre)
+  const has=(t,u)=>assignments.some(a=>a.trainingId===t&&a.userId===u);
+  const G=(trainingId,unitId,due,at)=>enlabTargets.push({id:'eg-'+trainingId+'-'+(unitId||'all'),trainingId,unitId,allUsers:!unitId,dueDate:dateOnly(due),assignedAt:iso(at)});
+  const assignUnit=(trainingId,unitId,due,at)=>{G(trainingId,unitId,due,at);
+    userUnitPairs.filter(p=>p[1]===unitId).forEach(([u])=>{if(!has(trainingId,u))AS(trainingId,u,due,at);});};
+  assignUnit('t-tl09','un-emi',-2,-25);                       // Emisyon numune ekibi — süresi geçmiş
+  assignUnit('t-fr45','un-emi',9,-5);
+  assignUnit('t-tl65','un-su',4,-18);
+  assignUnit('t-gt10','un-emi',12,-28);assignUnit('t-gt10','un-su',12,-28);
+  assignUnit('t-tl326','un-ana',14,-6);assignUnit('t-tl326','un-lab',14,-6);
+  assignUnit('t-kmvo14','un-ana',7,-16);
+  assignUnit('t-pr78','un-rap',-4,-30);                      // Raporlama — Selin gecikti
+  assignUnit('t-gt1101','un-rap',15,-22);
+  G('t-pr710',null,18,-35);G('t-fr142',null,25,-40);          // Herkese
+  staff.concat(['u-selin','u-can']).forEach(u=>{AS('t-pr710',u,18,-35);AS('t-fr142',u,25,-40);});
+  // İlerleme kayıtları
+  P('u-mehmet','t-tl09',3,24,-22,-12,-12);P('u-ali','t-tl09',1,5,-9,-9,null,30);
+  P('u-mehmet','t-fr45',1,7,-3,-3,-3);P('u-ali','t-fr45',1,2,-1,-1,null,20);
+  P('u-burak','t-tl65',2,13,-14,-10,-10);P('u-ali','t-tl65',1,6,-4,-4,null,55);
+  P('u-mehmet','t-gt10',1,8,-20,-20,-20);P('u-burak','t-gt10',1,9,-19,-19,-19);P('u-ali','t-gt10',1,4,-11,-11,null,60);
+  P('u-zeynep','t-tl326',2,17,-5,-2,-2);P('u-can','t-tl326',1,6,-3,-3,null,40);
+  P('u-zeynep','t-kmvo14',2,21,-12,-9,-9);P('u-can','t-kmvo14',3,28,-14,-7,-7);
+  P('u-elif','t-pr78',2,18,-25,-21,-21);P('u-selin','t-pr78',1,3,-10,-10,null,15);
+  P('u-selin','t-gt1101',1,9,-18,-18,-18);P('u-elif','t-gt1101',1,5,-6,-6,null,70);
+  P('u-zeynep','t-pr710',1,12,-30,-30,-30);P('u-mehmet','t-pr710',1,10,-28,-28,-28);P('u-elif','t-pr710',1,11,-26,-26,-26);
+  P('u-can','t-pr710',1,9,-20,-20,-20);P('u-burak','t-pr710',1,4,-8,-8,null,40);
+  ['u-mehmet','u-zeynep','u-ali','u-elif','u-can','u-selin'].forEach((u,i)=>P(u,'t-fr142',1,3,-38+i*3,-38+i*3,-38+i*3));
+  // Sınavlar
+  exams.push({id:'e-tl09',trainingId:'t-tl09',title:'TL09 Toz Örneklemesi Sınavı',passScore:70,timeLimitMin:10,maxAttempts:3,
+    requireCompletion:true,shuffle:true,showAnswers:true,active:true,version:1,questions:[
+      {id:'q1',text:'İzokinetik oran hangi aralıkta tutulmalıdır?',options:['%80–100','%95–115','%100–130'],correct:1},
+      {id:'q2',text:'Ölçüm kayıtları hangi forma yazılır?',options:['FR45 Emisyon Ölçüm Kayıtları Formu','FR107 Havuz Suyu Tutanağı','FR24 Uygun Olmayan İş Formu'],correct:0},
+      {id:'q3',text:'Sızdırmazlık testi ölçümden sonra yapılır, öncesinde gerek yoktur.',options:['Doğru','Yanlış'],correct:1}]},
+    {id:'e-pr710',trainingId:'t-pr710',title:'Uygun Olmayan İş Sınavı',passScore:70,timeLimitMin:0,maxAttempts:2,
+    requireCompletion:true,shuffle:true,showAnswers:false,active:true,version:1,questions:[
+      {id:'q1',text:'Uygunsuzluk fark edildiğinde ilk adım nedir?',options:['İşe devam edip sonra bildirmek','İşi durdurup FR24 formunu açmak','Müşteriyi aramak'],correct:1},
+      {id:'q2',text:'Düzeltici faaliyetler hangi prosedüre göre yürütülür?',options:['PR.8.7','PR.7.8','PR.6.4'],correct:0}]});
+  A('e-tl09','u-mehmet',-12,{q1:1,q2:0,q3:1});
+  A('e-pr710','u-zeynep',-30,{q1:1,q2:0});A('e-pr710','u-mehmet',-28,{q1:1,q2:1});A('e-pr710','u-mehmet',-27.5,{q1:1,q2:0});
+  A('e-pr710','u-elif',-26,{q1:1,q2:0});A('e-pr710','u-can',-20,{q1:1,q2:0});
+}
 // Birim / herkes kuralları: KKD herkese, 17025 lab-analiz-raporlama birimlerine, baca talimatı emisyon numune birimine.
 targets.push({id:'g1',trainingId:'t-kkd',unitId:null,allUsers:true,dueDate:dateOnly(10),assignedAt:iso(-12)},
   {id:'g2',trainingId:'t-17025',unitId:'un-lab',allUsers:false,dueDate:dateOnly(20),assignedAt:iso(-9)},
   {id:'g3',trainingId:'t-17025',unitId:'un-ana',allUsers:false,dueDate:dateOnly(20),assignedAt:iso(-9)},
   {id:'g4',trainingId:'t-17025',unitId:'un-rap',allUsers:false,dueDate:dateOnly(20),assignedAt:iso(-9)},
   {id:'g5',trainingId:'t-baca',unitId:'un-emi',allUsers:false,dueDate:dateOnly(-3),assignedAt:iso(-20)});
+targets.push(...enlabTargets);
 for(const a of assignments){
-  if(a.trainingId==='t-kkd')a.source='all';
+  if(a.trainingId==='t-kkd'||targets.some(t=>t.trainingId===a.trainingId&&t.allUsers))a.source='all';
   else{const g=targets.find(t=>t.trainingId===a.trainingId&&t.unitId&&userUnitPairs.some(p=>p[0]===a.userId&&p[1]===t.unitId));a.source=g?'unit:'+g.unitId:'';}
 }
 const fieldSessions=[];
@@ -568,7 +655,7 @@ export async function api(url,options={}){
 const realFetch=window.fetch.bind(window);
 window.fetch=(input,init)=>{
   const url=String(input?.url||input);
-  if(/\/api\/files\/[^/]+\/preview$/.test(url))return Promise.resolve(new Response(DOC_HTML,{headers:{'content-type':'text/plain'}}));
+  if(/\/api\/files\/[^/]+\/preview$/.test(url))return Promise.resolve(new Response(docPreviews[url.split('/').slice(-2)[0]]||DOC_HTML,{headers:{'content-type':'text/plain'}}));
   return realFetch(input,init);
 };
 // Dosya yükleme: dosya tarayıcıda okunur, sunucuya gönderilmez.
